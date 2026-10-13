@@ -105,6 +105,11 @@
     "discovery_operation": "describe_subnets",
     "global": false
   },
+  "Security Groups": {
+    "boto3_client": "ec2",
+    "discovery_operation": "describe_security_groups",
+    "global": false
+  },
   "AWS WAF - Web Application Firewall": {
     "boto3_client": "wafv2",
     "discovery_operation": "list_web_acls",

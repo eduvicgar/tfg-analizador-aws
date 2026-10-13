@@ -80,6 +80,9 @@ def _map_ec2_describe_instances(resp, ctx):
                 relations.append(rel("vpc", i["VpcId"]))
             if i.get("SubnetId"):
                 relations.append(rel("subnet", i["SubnetId"]))
+            if i.get("SecurityGroups", []):
+                for sg in i["SecurityGroups"]:
+                    relations.append(rel("security_group", sg["GroupId"]))
             yield record(
                 "ec2", "instance", i["InstanceId"],
                 arn=make_arn(ctx, "ec2", f"instance/{i['InstanceId']}"),
@@ -126,6 +129,9 @@ def _map_rds_describe_db_instances(resp, ctx):
         relations = [rel("subnet", s["SubnetIdentifier"]) for s in subnet_group.get("Subnets", [])]
         if subnet_group.get("VpcId"):
             relations.append(rel("vpc", subnet_group["VpcId"]))
+        if d.get("VpcSecurityGroups", []):
+            for sg in d["VpcSecurityGroups"]:
+                relations.append(rel("security_group", sg["VpcSecurityGroupId"]))
         yield record(
             "rds", "db-instance", d["DBInstanceIdentifier"],
             arn=d.get("DBInstanceArn"),
@@ -164,6 +170,15 @@ def _map_ec2_describe_subnets(resp, ctx):
         )
 
 
+def _map_ec2_describe_security_groups(resp, ctx):
+    for sg in resp["SecurityGroups"]:
+        yield record(
+            "ec2", "security_group", sg["GroupId"],
+            arn=sg.get("SecurityGroupArn"),
+            region=ctx["region"]
+        )
+
+
 def _map_apigateway_get_rest_apis(resp, ctx):
     for a in resp["items"]:
         yield record(
@@ -187,6 +202,9 @@ def _map_rds_describe_db_clusters(resp, ctx):
         availability_zones = d.get("AvailabilityZones") or []
         az = availability_zones if d.get("MultiAZ") else (availability_zones[0] if availability_zones else None)
         relations = [rel("db-instance", i["DBInstanceIdentifier"]) for i in d.get("DBClusterMembers", [])]
+        if d.get("VpcSecurityGroups", []):
+            for sg in d["VpcSecurityGroups"]:
+                relations.append(rel("security_group", sg["VpcSecurityGroupId"]))
         yield record(
             "rds", "aurora", d["DbClusterResourceId"],
             arn=d.get("DBClusterArn"),
@@ -292,6 +310,10 @@ def _map_elasticache_describe_cache_clusters(resp, ctx):
             if node.get("CustomerAvailabilityZone")
         ))
         az = availability_zones[0] if len(availability_zones) == 1 else availability_zones or None
+        relations = []
+        if c.get("SecurityGroups", []):
+            for sg in c["SecurityGroups"]:
+                relations.append(rel("security_group", sg["SecurityGroupId"]))
         yield record(
             "elasticache", "cache_cluster", c["CacheClusterId"],
             arn=c.get("ARN"),
