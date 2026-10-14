@@ -33,5 +33,6 @@ if __name__ == "__main__":
     # uso: python discover.py list_v2.json us-east-1 us-west-2
     path = sys.argv[1]
     regions = sys.argv[2:] or None
-    for r in discover(path, regions):
-        print(json.dumps(r))
+    with open("discovery_results.json", "w", encoding="utf-8") as output_file:
+        json.dump(list(discover(path, regions)), output_file, indent=2)
+    print("done")

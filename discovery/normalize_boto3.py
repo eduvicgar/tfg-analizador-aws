@@ -68,6 +68,29 @@ def make_arn(ctx, service, resource, region=True):
     return f"arn:{ctx['partition']}:{service}:{reg}:{ctx['account']}:{resource}"
 
 
+_LAMBDA_ARN_RE = re.compile(r"arn:[\w-]+:lambda:[\w-]*:\d*:function:([\w-]+)")
+
+
+def lambda_rels(*texts):
+    """Busca ARNs de funciones Lambda en textos (ARNs, URIs de API Gateway...) y devuelve
+    relaciones sin duplicados. Ignora None y textos sin ARN."""
+    names = dict.fromkeys(n for t in texts if t for n in _LAMBDA_ARN_RE.findall(t))
+    return [rel("function", n) for n in names]
+
+
+def lambda_consumers(ctx, source_arn):
+    """Funciones Lambda suscritas (event source mapping) a un SQS, stream de DynamoDB, etc."""
+    if not source_arn:
+        return []
+    lam = _client(ctx, "lambda")
+    arns = [
+        m["FunctionArn"]
+        for page in _pages(lam, "list_event_source_mappings", EventSourceArn=source_arn)
+        for m in page["EventSourceMappings"]
+    ]
+    return lambda_rels(*arns)
+
+
 # ----------------------- MAPPERS -----------------------
 # Convención: _map_<boto3_client>_<operacion>
 # Cada mapper recibe una página de respuesta y el contexto, y produce records.
@@ -116,10 +139,15 @@ def _map_ec2_describe_vpcs(resp, ctx):
 def _map_s3_list_buckets(resp, ctx):
     s3 = _client(ctx, "s3")
     for b in resp["Buckets"]:
+        notif = s3.get_bucket_notification_configuration(Bucket=b["Name"])
+        relations = lambda_rels(
+            *(c["LambdaFunctionArn"] for c in notif.get("LambdaFunctionConfigurations", []))
+        )
         yield record(
             "s3", "bucket", b["Name"],
             arn=f"arn:{ctx['partition']}:s3:::{b['Name']}",
-            region=s3.get_bucket_location(Bucket=b["Name"])["LocationConstraint"] or "us-east-1"
+            region=s3.get_bucket_location(Bucket=b["Name"])["LocationConstraint"] or "us-east-1",
+            relations=relations
         )
 
 
@@ -150,7 +178,7 @@ def _map_lambda_list_functions(resp, ctx):
     for f in resp["Functions"]:
         if f["FunctionName"] in default_lambdas:
             # En el entorno del Learner Lab hay Lambdas creadas por defecto, ajenas a la infraestructura desplegada
-            pass
+            continue
         yield record(
             "lambda", "function", f["FunctionName"],
             arn=f.get("FunctionArn"),
@@ -180,20 +208,36 @@ def _map_ec2_describe_security_groups(resp, ctx):
 
 
 def _map_apigateway_get_rest_apis(resp, ctx):
+    apigw = _client(ctx, "apigateway")
     for a in resp["items"]:
+        refs = []
+        for page in _pages(apigw, "get_resources", restApiId=a["id"], embed=["methods"]):
+            for r in page["items"]:
+                for m in r.get("resourceMethods", {}).values():
+                    refs.append(m.get("methodIntegration", {}).get("uri"))
+        for page in _pages(apigw, "get_authorizers", restApiId=a["id"]):
+            refs.extend(x.get("authorizerUri") for x in page["items"])
         yield record(
             "apigateway", "restapi", a["id"],
             arn=make_arn(ctx, "apigateway", f"restapis/{a["id"]}"),
-            region=ctx["region"]
+            region=ctx["region"],
+            relations=lambda_rels(*refs)
         )
 
 
 def _map_apigatewayv2_get_apis(resp, ctx):
+    apigw = _client(ctx, "apigatewayv2")
     for a in resp["Items"]:
+        refs = []
+        for page in _pages(apigw, "get_integrations", ApiId=a["ApiId"]):
+            refs.extend(i.get("IntegrationUri") for i in page["Items"])
+        for page in _pages(apigw, "get_authorizers", ApiId=a["ApiId"]):
+            refs.extend(x.get("AuthorizerUri") for x in page["Items"])
         yield record(
             "apigatewayv2", "api", a["ApiId"],
             arn=make_arn(ctx, "apigateway", f"apis/{a["ApiId"]}"),
-            region=ctx["region"]
+            region=ctx["region"],
+            relations=lambda_rels(*refs)
         )
 
 
@@ -221,7 +265,8 @@ def _map_dynamodb_list_tables(resp, ctx):
         yield record(
             "dynamodb", "ddb_table", t_data["TableId"],
             arn=t_data.get("TableArn"),
-            region=ctx["region"]
+            region=ctx["region"],
+            relations=lambda_consumers(ctx, t_data.get("LatestStreamArn"))
         )
 
 
@@ -286,9 +331,17 @@ def _map_ecs_list_clusters(resp, ctx):
 
 
 def _map_elbv2_describe_load_balancers(resp, ctx):
-    # mirar documentación más a fondo, puede ser complejo
+    elbv2 = _client(ctx, "elbv2")
     for lb in resp["LoadBalancers"]:
         relations = [rel("vpc", lb["VpcId"])]
+        if lb.get("Type") == "application":   # solo los ALB pueden tener targets Lambda
+            for tg in elbv2.describe_target_groups(LoadBalancerArn=lb["LoadBalancerArn"])["TargetGroups"]:
+                if tg.get("TargetType") != "lambda":
+                    continue
+                health = elbv2.describe_target_health(TargetGroupArn=tg["TargetGroupArn"])
+                relations.extend(lambda_rels(
+                    *(d["Target"]["Id"] for d in health["TargetHealthDescriptions"])
+                ))
         availability_zones = [
             az["ZoneName"] for az in lb.get("AvailabilityZones", [])
             if az.get("ZoneName")
@@ -346,12 +399,17 @@ def _map_sns_list_topics(resp, ctx):
     sns = _client(ctx, "sns")
     for t in resp.get("Topics", []):
         topic_arn = t["TopicArn"]
+        if topic_arn == f"arn:aws:sns:{ctx["region"]}:{ctx["account"]}:RedshiftSNS":
+            continue  # Provoca problemas de permisos
         subscriptions = sns.list_subscriptions_by_topic(TopicArn=topic_arn).get("Subscriptions", [])
         relations = [
             rel("subscription", sub["SubscriptionArn"])
             for sub in subscriptions
             if sub.get("SubscriptionArn") and sub.get("SubscriptionArn") != "PendingConfirmation"
         ]
+        relations.extend(lambda_rels(
+            *(sub["Endpoint"] for sub in subscriptions if sub.get("Protocol") == "lambda")
+        ))
         yield record(
             "sns", "topic", topic_arn,
             arn=topic_arn,
@@ -378,7 +436,7 @@ def _map_sqs_list_queues(resp, ctx):
                     relations.append(rel("dead_letter_queue", redrive["deadLetterTargetArn"]))
             except (TypeError, ValueError):
                 pass
-
+        relations.extend(lambda_consumers(ctx, arn))
         yield record(
             "sqs", "queue", arn,
             arn=arn,
@@ -398,6 +456,7 @@ def _map_stepfunctions_list_state_machines(resp, ctx):
                 target_arn = dest.get("cloudWatchLogsLogGroup", {}).get("logGroupArn")
                 if target_arn:
                     relations.append(rel("log_group", target_arn))
+        relations.extend(lambda_rels(details.get("definition")))
         yield record(
             "stepfunctions", "state_machine", m["name"],
             arn=arn,
