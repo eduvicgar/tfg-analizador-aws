@@ -1,3 +1,4 @@
+import time
 import json
 import sys
 from botocore.exceptions import ClientError
@@ -30,9 +31,13 @@ def discover(config_path, regions=None, session=None):
 
 
 if __name__ == "__main__":
+    start = time.perf_counter()
+
     # uso: python discover.py list_v2.json us-east-1 us-west-2
     path = sys.argv[1]
     regions = sys.argv[2:] or None
     with open("discovery_results.json", "w", encoding="utf-8") as output_file:
         json.dump(list(discover(path, regions)), output_file, indent=2)
-    print("done")
+
+    elapsed = time.perf_counter() - start
+    print(f"done ({elapsed:.2f} seconds)")

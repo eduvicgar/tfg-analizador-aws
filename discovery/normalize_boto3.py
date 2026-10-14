@@ -129,6 +129,8 @@ def _map_ec2_describe_volumes(resp, ctx):
 
 def _map_ec2_describe_vpcs(resp, ctx):
     for v in resp["Vpcs"]:
+        if v["IsDefault"]:
+            continue
         yield record(
             "ec2", "vpc", v["VpcId"],
             arn=make_arn(ctx, "ec2", f"vpc/{v['VpcId']}"),
@@ -152,6 +154,7 @@ def _map_s3_list_buckets(resp, ctx):
 
 
 def _map_rds_describe_db_instances(resp, ctx):
+    # TODO revisar MultiAZ
     for d in resp["DBInstances"]:
         subnet_group = d.get("DBSubnetGroup", {})
         relations = [rel("subnet", s["SubnetIdentifier"]) for s in subnet_group.get("Subnets", [])]
@@ -187,7 +190,16 @@ def _map_lambda_list_functions(resp, ctx):
 
 
 def _map_ec2_describe_subnets(resp, ctx):
+    ec2 = _client(ctx, "ec2")
+    vpcs = ec2.describe_vpcs(
+        Filters=[{"Name": "is-default", "Values": ["true"]}]
+    )["Vpcs"]
+
+    default_vpc_id = vpcs[0]["VpcId"] if vpcs else None
+    # TODO cachear id de vpc default para evitar repetir la llamada en cada ejecución de la función
     for s in resp["Subnets"]:
+        if s["VpcId"] == default_vpc_id:
+            continue
         relations = [rel("vpc", s["VpcId"])]
         yield record(
             "ec2", "subnet", s["SubnetId"],
@@ -200,6 +212,8 @@ def _map_ec2_describe_subnets(resp, ctx):
 
 def _map_ec2_describe_security_groups(resp, ctx):
     for sg in resp["SecurityGroups"]:
+        if sg["GroupName"] == "default":
+            continue
         yield record(
             "ec2", "security_group", sg["GroupId"],
             arn=sg.get("SecurityGroupArn"),
