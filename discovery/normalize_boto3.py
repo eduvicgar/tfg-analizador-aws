@@ -6,7 +6,7 @@ de listar recursos de un servicio en un formato común que siga la siguiente pla
     "resource_type": ...,
     "resource_id": ...,
     "region": ...,
-    "az": ...,
+    "availability_zone": ...,
     "arn": ...,
     "relations": ...
 }
@@ -17,17 +17,6 @@ import re
 from datetime import datetime
 import boto3
 from botocore.exceptions import ClientError
-
-
-def _clean(obj):
-    """Deja el objeto serializable a JSON (datetime -> iso, sin ResponseMetadata)."""
-    if isinstance(obj, dict):
-        return {k: _clean(v) for k, v in obj.items() if k != "ResponseMetadata"}
-    if isinstance(obj, list):
-        return [_clean(v) for v in obj]
-    if isinstance(obj, datetime):
-        return obj.isoformat()
-    return obj
 
 
 def rel(rel_type, target_id):
@@ -43,21 +32,6 @@ def record(service, resource_type, resource_id, arn=None, region=None, az=None, 
         "availability_zone": az,
         "arn": arn,
         "relations": relations or []
-    }
-
-
-def parse_arn(arn):
-    """arn:partition:service:region:account:resource -> dict con type/id deducidos."""
-    _, partition, service, region, account, resource = arn.split(":", 5)
-    m = re.match(r"^([^/:]+)[/:](.+)$", resource)
-    rtype, rid = m.groups() if m else (service, resource)
-    return {
-        "partition": partition,
-        "service": service,
-        "region": region or None,
-        "account": account or None,
-        "resource_type": rtype,
-        "resource_id": rid,
     }
 
 
@@ -291,11 +265,12 @@ def _map_autoscaling_describe_auto_scaling_groups(resp, ctx):
     for a in resp["AutoScalingGroups"]:
         relations = [rel("load_balancer", lb) for lb in a.get("LoadBalancerNames", [])]
         relations.extend([rel("instance", i["InstanceId"]) for i in a.get("Instances", [])])
+        az = a.get("AvailabilityZones", [])
         yield record(
             "autoscaling", "autoscaling_group", a["AutoScalingGroupName"],
             arn=a.get("AutoScalingGroupARN"),
             region=ctx["region"],
-            az=a.get("AvailabilityZones") if len(a.get("AvailabilityZones", [])) > 1 else a.get("AvailabilityZones")[0],
+            az=az if len(az) > 1 else az[0] if len(az) == 1 else None,
             relations=relations
         )
 
@@ -388,7 +363,8 @@ def _map_elasticache_describe_cache_clusters(resp, ctx):
             "elasticache", "cache_cluster", c["CacheClusterId"],
             arn=c.get("ARN"),
             region=ctx["region"],
-            az=az
+            az=az,
+            relations=relations
         )
 
 
