@@ -33,7 +33,7 @@ def discover(config_path, regions=None, session=None):
 if __name__ == "__main__":
     start = time.perf_counter()
 
-    # uso: python discover.py list_v2.json us-east-1 us-west-2
+    # uso: python3 discover.py list_v2.json us-east-1
     path = sys.argv[1]
     regions = sys.argv[2:] or None
     with open("discovery_results.json", "w", encoding="utf-8") as output_file:

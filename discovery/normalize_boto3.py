@@ -154,10 +154,14 @@ def _map_s3_list_buckets(resp, ctx):
 
 
 def _map_rds_describe_db_instances(resp, ctx):
-    # TODO revisar MultiAZ
     for d in resp["DBInstances"]:
         subnet_group = d.get("DBSubnetGroup", {})
         relations = [rel("subnet", s["SubnetIdentifier"]) for s in subnet_group.get("Subnets", [])]
+        azs = [d.get("AvailabilityZone")]
+        if d.get("MultiAZ") is True:
+            secondary_az = d.get("SecondaryAvailabilityZone")
+            if secondary_az:
+                azs.append(secondary_az)
         if subnet_group.get("VpcId"):
             relations.append(rel("vpc", subnet_group["VpcId"]))
         if d.get("VpcSecurityGroups", []):
@@ -167,7 +171,7 @@ def _map_rds_describe_db_instances(resp, ctx):
             "rds", "db-instance", d["DBInstanceIdentifier"],
             arn=d.get("DBInstanceArn"),
             region=ctx["region"],
-            az=d.get("AvailabilityZone"),
+            az=azs[0] if len(azs) == 1 else azs,
             relations=relations
         )
 
@@ -196,7 +200,6 @@ def _map_ec2_describe_subnets(resp, ctx):
     )["Vpcs"]
 
     default_vpc_id = vpcs[0]["VpcId"] if vpcs else None
-    # TODO cachear id de vpc default para evitar repetir la llamada en cada ejecución de la función
     for s in resp["Subnets"]:
         if s["VpcId"] == default_vpc_id:
             continue
