@@ -542,7 +542,6 @@ def call(service, operation, region=None, session=None, **kwargs):
         scopes = [kwargs]
 
     for params in scopes:
-        # El mapper necesita saber en qué padre está (p. ej. describe_tasks necesita el cluster)
         scope_ctx = {**ctx, param: params[param]} if param in params else ctx
         for page in _pages(client, operation, **params):
             if mapper:
