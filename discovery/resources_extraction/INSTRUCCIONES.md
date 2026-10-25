@@ -15,7 +15,7 @@ python3 discover.py list.json us-east-1
 ```
 
 Siendo
-- `list.json`: la lista de servicios qué inspeccionará el script
+- `../list.json`: la lista de servicios qué inspeccionará el script
 - `us-east-1`: la región o regiones que inspeccionará el script
 
 Una vez finalizada la ejecución (se mostrará "done" en la terminal, junto con el tiempo de ejecución), se generará un fichero denominado `discovery_results.json` con la lista de recursos encontrados.
@@ -31,13 +31,18 @@ Las funciones auxilares definidas son:
 - `_context()`: obtiene datos como la cuenta de AWS que se está usando, partición, región y sesión.
 - `_client()`: permite instanciar un cliente de boto3 usando la sesión actual.
 - `_pages()`: obtiene un iterable de la respuesta de una operación de AWS si ésta se encuentra en distintas páginas.
-- `rel()`: define un diccionario para almacenar las relaciones entre recursos. El diccionario contiene el tipo de recurso con el que existe la conexión y un identificador asociado al recurso.
+- `rel()`: define un diccionario para almacenar las relaciones entre recursos. El diccionario contiene el tipo de recurso con el que existe la conexión, un identificador asociado al recurso y la fuente de la información (`"config"` si se obtuvo en la respuesta original, `"code"` si se infirió a partir de código).
 - `record()`: organiza todos los datos relevantes extraídos en un formato JSON común.
 - `make_arn()`: si la respuesta de un recurso no incluye su ARN, se forma a partir de datos obtenidos del contexto y otra información conocida.
 - `lambda_rels()`: a partir de un conjunto de textos que puedan incluir ARNs de funciones Lambda, extrae para cada uno el nombre de la función y devuelve una lista de diccionarios, indicando en cada uno la relación con cada Lambda.
 - `lambda_consumers()`: extrae, para servicios como SQS o streams de DynamoDB, las Lambdas suscritas a recursos de dichos servicios y obtiene los diccionarios que definen las relaciones entre los recursos y las Lambdas.
+- `_download()`: función usada para descargar el código de una Lambda
+- `code_services()`: a partir de expresiones regulares, encuentra definiciones de clientes del SDK de AWS en código y extrae el servicio que especifica
+- `code_rels()`: construye diccionarios de relaciones para los servicios encontrados en el código de las Lambdas
+- `_destination_rels()`: a partir de un ARN, construye una relación para una Lambda si el ARN es de otra Lambda, una cola o un topic
+- `lambda_destinations()`: construye relaciones a partir de servicios que si se conoce su relación a través del listado de Lambdas (SQS, SNS)
 
-Luego, se definen los mappers que, a partir de la respuesta original y el contexto, forman la respuesta normalizada.
+Luego, se definen los mappers que, a partir de la respuesta original y el contexto, forman la respuesta normalizada. Si es necesario, los mappers llamarán a otras operaciones de AWS para recabar la información necesaria para identificar correctamente tanto los recursos como sus relaciones con otros recursos.
 
 Los mappers siguen la siguiente convención de nombre: *_map\_\<boto3_client\>\_\<operacion\>*. De esta forma, la función `get_mappers()` puede obtener las funciones de mapping de manera sencilla especificando únicamente el cliente y la operación a realizar.
 
@@ -51,7 +56,7 @@ La función principal del script es `call()`. Realiza las siguientes tareas:
 
 ### discover.py
 
-Cuando se inicia el script, la función lee el fichero `list.json` para extraer los servicios que se inspeccionarán, junto con sus respectivos clientes de boto3 y su operación de listado de recursos.
+Cuando se inicia el script, la función lee el fichero `../list.json` para extraer los servicios que se inspeccionarán, junto con sus respectivos clientes de boto3 y su operación de listado de recursos.
 
 Una vez obtenidos, para cada servicio, se llamará a la función `call()` de `normalize_boto3.py` para obtener la lista de recursos desplegados en el siguiente formato normalizado (un objeto por recurso):
 

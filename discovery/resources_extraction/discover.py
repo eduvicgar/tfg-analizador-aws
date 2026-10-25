@@ -2,7 +2,7 @@ import time
 import json
 import sys
 from botocore.exceptions import ClientError
-from normalize_boto3 import call, get_mapper
+from .normalize_boto3 import call, get_mapper
 
 
 def discover(config_path, regions=None, session=None):

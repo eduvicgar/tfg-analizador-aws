@@ -11,16 +11,17 @@ de listar recursos de un servicio en un formato común que siga la siguiente pla
     "relations": ...
 }
 """
-
+import io
+import zipfile
+from urllib import request
 import json
 import re
-from datetime import datetime
 import boto3
 from botocore.exceptions import ClientError
 
 
-def rel(rel_type, target_id):
-    return {"type": rel_type, "resource_id": target_id}
+def rel(rel_type, target_id, source="config"):
+    return {"type": rel_type, "resource_id": target_id, "source": source}
 
 
 def record(service, resource_type, resource_id, arn=None, region=None, az=None, relations=None):
@@ -43,6 +44,68 @@ def make_arn(ctx, service, resource, region=True):
 
 
 _LAMBDA_ARN_RE = re.compile(r"arn:[\w-]+:lambda:[\w-]*:\d*:function:([\w-]+)")
+_PY_SDK = re.compile(r"""boto3\.(?:client|resource)\(\s*['"]([\w-]+)['"]""")
+
+_BOTO_TO_TYPES = {
+    "dynamodb": ["ddb_table"], "s3": ["bucket"], "sqs": ["queue"], "sns": ["topic"],
+    "stepfunctions": ["state_machine"], "sfn": ["state_machine"],
+    "rds": ["db-instance", "aurora"], "elasticache": ["cache_cluster"],
+}
+
+
+def _download(url):
+    with request.urlopen(url, timeout=30) as r:
+        return r.read()
+
+
+def code_services(ctx, f):
+    if f.get("PackageType") != "Zip":
+        return set()
+    try:
+        url = _client(ctx, "lambda").get_function(FunctionName=f["FunctionName"])["Code"]["Location"]
+        found = set()
+        with zipfile.ZipFile(io.BytesIO(_download(url))) as z:
+            for n in z.namelist():
+                if n.endswith(".py"):
+                    src = z.read(n).decode("utf-8", "ignore")
+                    found.update(_PY_SDK.findall(src))
+    except (ClientError, OSError, zipfile.BadZipFile):
+        return set()
+    return found
+
+
+def code_rels(services):
+    return [rel(t, "*", source="code") for s in sorted(services) for t in _BOTO_TO_TYPES.get(s, [])]
+
+
+def _destination_rels(arn):
+    service = arn.split(":")[2]
+    if service == "lambda":
+        return lambda_rels(arn)
+    if service == "sqs":
+        return [rel("queue", arn)]
+    if service == "sns":
+        return [rel("topic", arn)]
+    return []
+
+
+def lambda_destinations(ctx, f):
+    arns = []
+    dlq = (f.get("DeadLetterConfig") or {}).get("TargetArn")
+    if dlq:
+        arns.append(dlq)
+    try:
+        for page in _pages(_client(ctx, "lambda"), "list_function_event_invoke_configs",
+                           FunctionName=f["FunctionName"]):
+            for c in page["FunctionEventInvokeConfigs"]:
+                for k in ("OnSuccess", "OnFailure"):
+                    d = (c.get("DestinationConfig") or {}).get(k, {}).get("Destination")
+                    if d:
+                        arns.append(d)
+    except ClientError:
+        pass
+    rels = [r for a in dict.fromkeys(arns) for r in _destination_rels(a)]
+    return list({(r["type"], r["resource_id"]): r for r in rels}.values())  # Se eliminan duplicados
 
 
 def lambda_rels(*texts):
@@ -151,7 +214,6 @@ def _map_rds_describe_db_instances(resp, ctx):
 
 
 def _map_lambda_list_functions(resp, ctx):
-    # TODO consultar conexiones con otros servicios
     default_lambdas = (
         "MainMonitoringFunction", "RoleCreationFunction", "RedshiftOverwatch",
         "ModLabRole", "RedshiftEventSubscription"
@@ -163,7 +225,8 @@ def _map_lambda_list_functions(resp, ctx):
         yield record(
             "lambda", "function", f["FunctionName"],
             arn=f.get("FunctionArn"),
-            region=ctx["region"]
+            region=ctx["region"],
+            relations=lambda_destinations(ctx, f) + code_rels(code_services(ctx, f))
         )
 
 
@@ -191,10 +254,16 @@ def _map_ec2_describe_security_groups(resp, ctx):
     for sg in resp["SecurityGroups"]:
         if sg["GroupName"] == "default":
             continue
+        relations = [
+            rel("ingress_from_security_group", pair["GroupId"])
+            for perm in sg.get("IpPermissions", [])
+            for pair in perm.get("UserIdGroupPairs", [])
+        ]
         yield record(
             "ec2", "security_group", sg["GroupId"],
             arn=sg.get("SecurityGroupArn"),
-            region=ctx["region"]
+            region=ctx["region"],
+            relations=relations
         )
 
 
@@ -265,6 +334,11 @@ def _map_autoscaling_describe_auto_scaling_groups(resp, ctx):
     for a in resp["AutoScalingGroups"]:
         relations = [rel("load_balancer", lb) for lb in a.get("LoadBalancerNames", [])]
         relations.extend([rel("instance", i["InstanceId"]) for i in a.get("Instances", [])])
+        relations += [rel("subnet", s) for s in a.get("VPCZoneIdentifier", "").split(",") if s]
+        tgs = a.get("TargetGroupARNs", [])
+        if tgs:
+            for tg in _client(ctx, "elbv2").describe_target_groups(TargetGroupArns=tgs)["TargetGroups"]:
+                relations += [rel("load_balancer", arn.split("/")[2]) for arn in tg.get("LoadBalancerArns", [])]
         az = a.get("AvailabilityZones", [])
         yield record(
             "autoscaling", "autoscaling_group", a["AutoScalingGroupName"],
@@ -326,14 +400,17 @@ def _map_elbv2_describe_load_balancers(resp, ctx):
     elbv2 = _client(ctx, "elbv2")
     for lb in resp["LoadBalancers"]:
         relations = [rel("vpc", lb["VpcId"])]
-        if lb.get("Type") == "application":   # solo los ALB pueden tener targets Lambda
+        relations += [rel("subnet", az["SubnetId"]) for az in lb.get("AvailabilityZones", []) if az.get("SubnetId")]
+        relations += [rel("security_group", sg) for sg in lb.get("SecurityGroups", [])]
+        if lb.get("Type") == "application":  # solo los ALB pueden tener targets Lambda
             for tg in elbv2.describe_target_groups(LoadBalancerArn=lb["LoadBalancerArn"])["TargetGroups"]:
-                if tg.get("TargetType") != "lambda":
-                    continue
                 health = elbv2.describe_target_health(TargetGroupArn=tg["TargetGroupArn"])
-                relations.extend(lambda_rels(
-                    *(d["Target"]["Id"] for d in health["TargetHealthDescriptions"])
-                ))
+                if tg.get("TargetType") == "lambda":
+                    relations.extend(lambda_rels(
+                        *(d["Target"]["Id"] for d in health["TargetHealthDescriptions"])
+                    ))
+                if tg.get("TargetType") == "instance":
+                    relations += [rel("instance", d["Target"]["Id"]) for d in health["TargetHealthDescriptions"]]
         availability_zones = [
             az["ZoneName"] for az in lb.get("AvailabilityZones", [])
             if az.get("ZoneName")
@@ -359,6 +436,12 @@ def _map_elasticache_describe_cache_clusters(resp, ctx):
         if c.get("SecurityGroups", []):
             for sg in c["SecurityGroups"]:
                 relations.append(rel("security_group", sg["SecurityGroupId"]))
+        if c.get("CacheSubnetGroupName"):
+            grp = _client(ctx, "elasticache").describe_cache_subnet_groups(
+                CacheSubnetGroupName=c["CacheSubnetGroupName"])["CacheSubnetGroups"][0]
+            relations.extend(rel("subnet", s["SubnetIdentifier"]) for s in grp["Subnets"])
+            if grp.get("VpcId"):
+                relations.append(rel("vpc", grp["VpcId"]))
         yield record(
             "elasticache", "cache_cluster", c["CacheClusterId"],
             arn=c.get("ARN"),
@@ -403,6 +486,7 @@ def _map_sns_list_topics(resp, ctx):
         relations.extend(lambda_rels(
             *(sub["Endpoint"] for sub in subscriptions if sub.get("Protocol") == "lambda")
         ))
+        relations += [rel("queue", s["Endpoint"]) for s in subscriptions if s.get("Protocol") == "sqs"]
         yield record(
             "sns", "topic", topic_arn,
             arn=topic_arn,
@@ -459,6 +543,7 @@ def _map_stepfunctions_list_state_machines(resp, ctx):
 
 
 def _map_wafv2_list_web_acls(resp, ctx):
+    # Errores de permisos, no se incluye en la lista de servicios a inspeccionar
     waf_resource_types = (
         "APPLICATION_LOAD_BALANCER", "API_GATEWAY", "APPSYNC",
         "COGNITO_USER_POOL", "APP_RUNNER_SERVICE", "VERIFIED_ACCESS_INSTANCE",
