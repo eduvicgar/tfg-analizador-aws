@@ -6,7 +6,7 @@ from diagram_builder import diagram_builder
 LISTA_SERVICIOS = "list.json"
 REGIONES = ["us-east-1"]
 JSON_NORMALIZADO = "discovery_results.json"
-DIAGRAMA = "infraestructura"
+NOMBRE_DIAGRAMA = "infraestructura"
 
 
 def descubrimiento():
@@ -18,7 +18,7 @@ def descubrimiento():
 
     start_diagram = time.perf_counter()
     print("Construyendo diagrama...")
-    diagram_builder(JSON_NORMALIZADO, DIAGRAMA)
+    diagram_builder(JSON_NORMALIZADO, NOMBRE_DIAGRAMA)
     elapsed_diagram = time.perf_counter() - start_diagram
 
     print("\nDONE")

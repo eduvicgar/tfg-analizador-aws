@@ -26,7 +26,7 @@ Una vez finalizada la ejecución, se generará un fichero denominado `diagram.pn
 ### resource.py
 Este script define dos clases:
 - `Resource` (dataclass): almacena en un objeto cada recurso descubierto en `discovery_results.json`.
-- `Relation` (hereda de `NamedTuple`): convierte en tuplas nombradas las relaciones entre recursos, siguiendo la siguiente estructura: `(tipo, id destino, source)`
+- `Relation` (hereda de `NamedTuple`): convierte en tuplas nombradas las relaciones entre recursos, siguiendo la siguiente estructura: `(tipo, id_destino, source)`
 
 Dentro de `Resource` se define el método de clase `from_dict`, que asigna a cada atributo del objeto su valor correspondiente según el JSON del recurso proporcionado.
 
@@ -44,7 +44,7 @@ Este script define un diccionario y una función:
 ### diagram_builder.py
 Este script se encarga de construir un diagrama a partir de un JSON de recursos normalizado, se compone de las siguientes funciones:
 - `build_index()`: construye un índice de recursos por ID y por tipo.
-- `resolve()`: dado un recurso y el índice de recursos, devuelve las relaciones que tiene dicho recurso si se encuentra en el índice.
+- `resolve()`: dado un recurso y el índice de recursos, devuelve las relaciones que tiene dicho recurso como objetos `Relation` si se encuentra en el índice.
 - `group_by_parent()`: dado una lista de recursos y el índice, agrupa cada recurso dentro de su subred correspondiente. Si un recurso se encuentra en 2 subredes o más, se asigna a la VPC. Si no tiene VPC, se asigna dentro de la región.
 - `create_group_nodes()`: para evitar diagramas sobrecargados, todos los recursos de un mismo servicio en un cluster se agrupan en el mismo nodo a la hora de representarse en el diagrama (por ejemplo, si hay 9 Lambdas, se representa en un único nodo con el nombre "Lambda ×9").
 - `render_nodes()`: se crean todos los nodos en el diagrama, siguiendo la jerarquía VPC > subred. 

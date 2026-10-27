@@ -11,8 +11,9 @@ HIERARCHY_RELATIONS = ("vpc", "subnet", "security_group")
 # ----------------------- ÍNDICE Y RELACIONES -----------------------
 
 def build_index(resource_list):
-    index = {r.id: r for r in resource_list if r.id}
-    index.update({(r.type, r.id): r for r in resource_list if r.id})
+    index = {(r.type, r.id): r for r in resource_list if r.id}
+    # fallback para relaciones cuyo tipo no coinciden con el tipo de recurso del destino
+    index.update({r.id: r for r in resource_list if r.id})
     return index
 
 
