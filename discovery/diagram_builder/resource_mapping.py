@@ -2,7 +2,6 @@ from diagrams.aws.compute import EC2, EC2AutoScaling, ECR, ECS, ElasticBeanstalk
 from diagrams.aws.database import Aurora, Dynamodb, ElastiCache, RDS
 from diagrams.aws.integration import SNS, SQS, StepFunctions
 from diagrams.aws.network import APIGateway, APIGatewayEndpoint, ELB
-from diagrams.aws.security import WAF
 from diagrams.aws.storage import S3
 
 
@@ -53,9 +52,6 @@ type_mapping = {
     },
     "stepfunctions": {
         "state_machine": StepFunctions,
-    },
-    "wafv2": {
-        "web_acl": WAF,
     },
     "autoscaling": {
         "autoscaling_group": EC2AutoScaling,

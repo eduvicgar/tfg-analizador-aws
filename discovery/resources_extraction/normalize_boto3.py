@@ -49,7 +49,7 @@ _PY_SDK = re.compile(r"""boto3\.(?:client|resource)\(\s*['"]([\w-]+)['"]""")
 _BOTO_TO_TYPES = {
     "dynamodb": ["ddb_table"], "s3": ["bucket"], "sqs": ["queue"], "sns": ["topic"],
     "stepfunctions": ["state_machine"], "sfn": ["state_machine"],
-    "rds": ["db-instance", "aurora"], "elasticache": ["cache_cluster"],
+    "rds": ["db-instance", "aurora"], "elasticache": ["cache_cluster"], "lambda": ["function"]
 }
 
 
@@ -128,6 +128,12 @@ def lambda_consumers(ctx, source_arn):
     return lambda_rels(*arns)
 
 
+def sqs_url_to_arn(ctx, url):
+    """Convierte la URL de una cola de SQS en su ARN"""
+    _, _, host, account, name = url.split("/")
+    return f"arn:{ctx['partition']}:sqs:{host.split('.')[1]}:{account}:{name}"
+
+
 # ----------------------- MAPPERS -----------------------
 # Convención: _map_<boto3_client>_<operacion>
 # Cada mapper recibe una página de respuesta y el contexto, y produce records.
@@ -135,6 +141,8 @@ def lambda_consumers(ctx, source_arn):
 def _map_ec2_describe_instances(resp, ctx):
     for res in resp["Reservations"]:
         for i in res["Instances"]:
+            if i["State"]["Name"] != "running":
+                continue  # solo se incluyen instancias en ejecución
             relations = []
             if i.get("VpcId"):
                 relations.append(rel("vpc", i["VpcId"]))
@@ -303,12 +311,20 @@ def _map_apigatewayv2_get_apis(resp, ctx):
 
 def _map_rds_describe_db_clusters(resp, ctx):
     for d in resp["DBClusters"]:
+        if not d["Engine"].startswith("aurora"):
+            continue  # se ignoran clusters que no sean Aurora (DocumentDB, Neptune...)
         availability_zones = d.get("AvailabilityZones") or []
         az = availability_zones if d.get("MultiAZ") else (availability_zones[0] if availability_zones else None)
         relations = [rel("db-instance", i["DBInstanceIdentifier"]) for i in d.get("DBClusterMembers", [])]
         if d.get("VpcSecurityGroups", []):
             for sg in d["VpcSecurityGroups"]:
                 relations.append(rel("security_group", sg["VpcSecurityGroupId"]))
+        if d.get("DBSubnetGroup"):
+            groups = _client(ctx, "rds").describe_db_subnet_groups(
+                DBSubnetGroupName=d["DBSubnetGroup"])["DBSubnetGroups"][0]
+            relations.extend(rel("subnet", s["SubnetIdentifier"]) for s in groups["Subnets"])
+            if groups.get("VpcId"):
+                relations.append(rel("vpc", groups["VpcId"]))
         yield record(
             "rds", "aurora", d["DbClusterResourceId"],
             arn=d.get("DBClusterArn"),
@@ -331,10 +347,16 @@ def _map_dynamodb_list_tables(resp, ctx):
 
 
 def _map_autoscaling_describe_auto_scaling_groups(resp, ctx):
+    ec2 = _client(ctx, "ec2")
     for a in resp["AutoScalingGroups"]:
+        subnets = [s for s in a.get("VPCZoneIdentifier", "").split(",") if s]
         relations = [rel("load_balancer", lb) for lb in a.get("LoadBalancerNames", [])]
         relations.extend([rel("instance", i["InstanceId"]) for i in a.get("Instances", [])])
-        relations += [rel("subnet", s) for s in a.get("VPCZoneIdentifier", "").split(",") if s]
+        relations.extend([rel("subnet", s) for s in subnets])
+        if subnets:
+            subnet_info = ec2.describe_subnets(SubnetIds=subnets)["Subnets"]
+            for vpc_id in dict.fromkeys(s["VpcId"] for s in subnet_info):
+                relations.append(rel("vpc", vpc_id))
         tgs = a.get("TargetGroupARNs", [])
         if tgs:
             for tg in _client(ctx, "elbv2").describe_target_groups(TargetGroupArns=tgs)["TargetGroups"]:
@@ -357,12 +379,15 @@ def _map_elasticbeanstalk_describe_environments(resp, ctx):
         )["EnvironmentResources"]
         relations = []
         for relation_type, items, id_key in (
-                ("autoscaling_group", resources.get("AutoScalingGroups", []), "Name"),
-                ("instances", resources.get("Instances", []), "Id"),
-                ("loadbalancers", resources.get("LoadBalancers", []), "Name"),
-                ("queues", resources.get("Queues", []), "Name")
+            ("autoscaling_group", resources.get("AutoScalingGroups", []), "Name"),
+            ("instance", resources.get("Instances", []), "Id"),
+            ("load_balancer", resources.get("LoadBalancers", []), "Name"),
+            ("queue", resources.get("Queues", []), "URL")
         ):
-            relations.extend(rel(relation_type, item[id_key]) for item in items)
+            if relation_type == "queue":
+                relations.extend(rel(relation_type, sqs_url_to_arn(ctx, item["URL"])) for item in items)
+            else:
+                relations.extend(rel(relation_type, item[id_key]) for item in items)
         yield record(
             "elasticbeanstalk", "environment", e["EnvironmentId"],
             arn=e.get("EnvironmentArn"),
@@ -463,11 +488,18 @@ def _map_ecs_list_tasks(resp, ctx):
     for i in range(0, len(tasks_arns), 100):
         chunk = tasks_arns[i:i + 100]
         for t in ecs.describe_tasks(tasks=chunk, **cluster_arg)["tasks"]:
+            relations = [rel("cluster", ctx["cluster"])]
+            for attachment in t.get("attachments", []):
+                if attachment["type"] == "ElasticNetworkInterface":
+                    details = {item["name"]: item["value"] for item in attachment.get("details", [])}
+                    if details.get("subnetId"):
+                        relations.append(rel("subnet", details["subnetId"]))
             yield record(
                 "ecs", "task", t["taskArn"],
                 arn=t.get("taskArn"),
                 region=ctx["region"],
-                az=t.get("availabilityZone")
+                az=t.get("availabilityZone"),
+                relations=relations
             )
 
 
@@ -475,17 +507,10 @@ def _map_sns_list_topics(resp, ctx):
     sns = _client(ctx, "sns")
     for t in resp.get("Topics", []):
         topic_arn = t["TopicArn"]
-        if topic_arn == f"arn:aws:sns:{ctx["region"]}:{ctx["account"]}:RedshiftSNS":
+        if topic_arn == f"arn:{ctx["partition"]}:sns:{ctx["region"]}:{ctx["account"]}:RedshiftSNS":
             continue  # Provoca problemas de permisos
         subscriptions = sns.list_subscriptions_by_topic(TopicArn=topic_arn).get("Subscriptions", [])
-        relations = [
-            rel("subscription", sub["SubscriptionArn"])
-            for sub in subscriptions
-            if sub.get("SubscriptionArn") and sub.get("SubscriptionArn") != "PendingConfirmation"
-        ]
-        relations.extend(lambda_rels(
-            *(sub["Endpoint"] for sub in subscriptions if sub.get("Protocol") == "lambda")
-        ))
+        relations = lambda_rels(*(sub["Endpoint"] for sub in subscriptions if sub.get("Protocol") == "lambda"))
         relations += [rel("queue", s["Endpoint"]) for s in subscriptions if s.get("Protocol") == "sqs"]
         yield record(
             "sns", "topic", topic_arn,
@@ -510,7 +535,7 @@ def _map_sqs_list_queues(resp, ctx):
             try:
                 redrive = json.loads(redrive_policy)
                 if redrive.get("deadLetterTargetArn"):
-                    relations.append(rel("dead_letter_queue", redrive["deadLetterTargetArn"]))
+                    relations.append(rel("queue", redrive["deadLetterTargetArn"]))
             except (TypeError, ValueError):
                 pass
         relations.extend(lambda_consumers(ctx, arn))
@@ -527,44 +552,12 @@ def _map_stepfunctions_list_state_machines(resp, ctx):
     for m in resp.get("stateMachines", []):
         arn = m["stateMachineArn"]
         details = sfn.describe_state_machine(stateMachineArn=arn)
-        relations = []
-        if details.get("loggingConfiguration", {}).get("destinations"):
-            for dest in details["loggingConfiguration"]["destinations"]:
-                target_arn = dest.get("cloudWatchLogsLogGroup", {}).get("logGroupArn")
-                if target_arn:
-                    relations.append(rel("log_group", target_arn))
-        relations.extend(lambda_rels(details.get("definition")))
+        relations = lambda_rels(details.get("definition"))
         yield record(
             "stepfunctions", "state_machine", m["name"],
             arn=arn,
             region=ctx["region"],
             relations=relations
-        )
-
-
-def _map_wafv2_list_web_acls(resp, ctx):
-    # Errores de permisos, no se incluye en la lista de servicios a inspeccionar
-    waf_resource_types = (
-        "APPLICATION_LOAD_BALANCER", "API_GATEWAY", "APPSYNC",
-        "COGNITO_USER_POOL", "APP_RUNNER_SERVICE", "VERIFIED_ACCESS_INSTANCE",
-    )
-    wafv2 = _client(ctx, "wafv2")
-    for w in resp.get("WebACLs", []):
-        arn = w["ARN"]
-        resources = []
-        for resource_type in waf_resource_types:
-            try:
-                resources.extend(wafv2.list_resources_for_web_acl(
-                    WebACLArn=arn, ResourceType=resource_type).get("ResourceArns", []))
-            except ClientError as e:
-                # algunos tipos no existen en todas las regiones, el resto de errores sí se propagan
-                if e.response["Error"]["Code"] != "WAFInvalidParameterException":
-                    raise
-        yield record(
-            "wafv2", "web_acl", w["Id"],
-            arn=arn,
-            region=ctx["region"],
-            relations=[rel("resource", r) for r in resources]
         )
 
 

@@ -41,6 +41,7 @@ Las funciones auxilares definidas son:
 - `code_rels()`: construye diccionarios de relaciones para los servicios encontrados en el código de las Lambdas
 - `_destination_rels()`: a partir de un ARN, construye una relación para una Lambda si el ARN es de otra Lambda, una cola o un topic
 - `lambda_destinations()`: construye relaciones a partir de servicios que si se conoce su relación a través del listado de Lambdas (SQS, SNS)
+- `sqs_url_to_arn()`: convierte la URL de una cola de SQS en su ARN
 
 Luego, se definen los mappers que, a partir de la respuesta original y el contexto, forman la respuesta normalizada. Si es necesario, los mappers llamarán a otras operaciones de AWS para recabar la información necesaria para identificar correctamente tanto los recursos como sus relaciones con otros recursos.
 
@@ -56,7 +57,7 @@ La función principal del script es `call()`. Realiza las siguientes tareas:
 
 ### discover.py
 
-Cuando se inicia el script, la función lee el fichero `../list.json` para extraer los servicios que se inspeccionarán, junto con sus respectivos clientes de boto3 y su operación de listado de recursos.
+Cuando se inicia el script, la función lee el fichero `list.json` para extraer los servicios que se inspeccionarán, junto con sus respectivos clientes de boto3 y su operación de listado de recursos.
 
 Una vez obtenidos, para cada servicio, se llamará a la función `call()` de `normalize_boto3.py` para obtener la lista de recursos desplegados en el siguiente formato normalizado (un objeto por recurso):
 
