@@ -20,7 +20,7 @@ def discover(config_path, regions=None, session=None):
             print(f"[aviso] {name}: sin mapper para {client}.{operation}, se devuelve la respuesta raw",
                   file=sys.stderr)
 
-        # Servicios globales (p. ej. S3 list_buckets): una sola llamada para no duplicar
+        # Servicios globales: una sola llamada para no duplicar
         targets = regions[:1] if cfg.get("global") else regions
 
         for region in targets:

@@ -110,7 +110,7 @@ def lambda_destinations(ctx, f):
 
 def lambda_rels(*texts):
     """Busca ARNs de funciones Lambda en textos (ARNs, URIs de API Gateway...) y devuelve
-    relaciones sin duplicados. Ignora None y textos sin ARN."""
+    relaciones sin duplicados."""
     names = dict.fromkeys(n for t in texts if t for n in _LAMBDA_ARN_RE.findall(t))
     return [rel("function", n) for n in names]
 
@@ -457,7 +457,7 @@ def _map_ecs_list_tasks(resp, ctx):
     if not tasks_arns:
         return
     ecs = _client(ctx, "ecs")
-    # sin cluster, describe_tasks solo mira el cluster "default"; call() lo deja en ctx
+    # sin cluster especificado, describe_tasks solo mira el cluster "default"
     cluster_arg = {"cluster": ctx["cluster"]} if ctx.get("cluster") else {}
     # describe_tasks acepta como máximo 100 ARN por llamada
     for i in range(0, len(tasks_arns), 100):
@@ -557,7 +557,7 @@ def _map_wafv2_list_web_acls(resp, ctx):
                 resources.extend(wafv2.list_resources_for_web_acl(
                     WebACLArn=arn, ResourceType=resource_type).get("ResourceArns", []))
             except ClientError as e:
-                # algunos tipos no existen en todas las regiones; el resto de errores sí se propagan
+                # algunos tipos no existen en todas las regiones, el resto de errores sí se propagan
                 if e.response["Error"]["Code"] != "WAFInvalidParameterException":
                     raise
         yield record(
@@ -632,7 +632,7 @@ def call(service, operation, region=None, session=None, **kwargs):
             if mapper:
                 yield from mapper(page, scope_ctx)
             else:
-                # Fallback: un unico record con la respuesta raw
+                # Fallback: un unico record con la respuesta original
                 yield record(service, operation, None, region=ctx["region"])
 
 

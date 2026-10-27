@@ -7,7 +7,7 @@ import json
 class Relation(NamedTuple):
     type: str
     target_id: str
-    source: str = "config"  # "config" | "code" (Lambdas) | "inferred" (SGs)
+    source: str = "config"  # "config", "code" (Lambdas) o "inferred" (SGs)
 
 
 @dataclass(frozen=True)
@@ -33,8 +33,8 @@ def infer_sg_links(resources):
     """A -> B si algún SG de B admite entrada desde algún SG de A (misma región)."""
     sg_types = {"instance", "db-instance", "aurora", "load_balancer", "cache_cluster"}
 
-    ingress = {}  # (región, sg) -> SGs origen permitidos
-    members_by_sg = defaultdict(list)  # (región, sg) -> recursos miembros del SG
+    ingress = {}  # (región, sg): SGs origen permitidos
+    members_by_sg = defaultdict(list)  # (región, sg): recursos miembros del SG
 
     for r in resources:
         if r.type == "security_group":
@@ -45,7 +45,7 @@ def infer_sg_links(resources):
                 if x.type == "security_group":
                     members_by_sg[(r.region, x.target_id)].append(r)
 
-    nuevas = defaultdict(set)  # (tipo, id) origen -> {(tipo, id) destino}
+    nuevas = defaultdict(set)  # (tipo, id) origen: {(tipo, id) destino}
     for dst in resources:
         if dst.type not in sg_types:
             continue
@@ -53,7 +53,7 @@ def infer_sg_links(resources):
             if x.type != "security_group":
                 continue
             for origen_sg in ingress.get((dst.region, x.target_id), ()):
-                # SG que se admite a sí mismo -> no genera aristas entre sus miembros
+                # SG que se admite a sí mismo no genera aristas entre sus miembros
                 if origen_sg == x.target_id:
                     continue
                 for src in members_by_sg.get((dst.region, origen_sg), ()):
@@ -62,7 +62,7 @@ def infer_sg_links(resources):
 
     out = []
     for r in resources:
-        # No se añaden relaciones que el recurso ya tiene (config/code)
+        # No se añaden relaciones que el recurso ya tiene
         existen = {(x.type, x.target_id) for x in r.relations}
         extra = tuple(Relation(t, i, "inferred")
                       for t, i in sorted(nuevas.get((r.type, r.id), ()))

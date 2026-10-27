@@ -4,7 +4,7 @@ from diagrams import Cluster, Diagram, Edge
 from .resource_mapping import node_class
 from .resource import load_resources
 
-# Relaciones que ya expresa la jerarquía de clusters, no se dibujan como aristas
+# Relaciones que ya expresan los clusters, no se dibujan como aristas
 HIERARCHY_RELATIONS = ("vpc", "subnet", "security_group")
 
 
@@ -23,7 +23,7 @@ def resolve(resource, index):
             yield rel.type, target, rel.source
 
 
-# ----------------------- JERARQUÍA DE CLUSTERS -----------------------
+# ----------------------- FORMACIÓN DE CLUSTERS -----------------------
 
 def group_by_parent(resource_list, index):
     """
@@ -55,17 +55,17 @@ def group_by_parent(resource_list, index):
     return subnets_by_vpc, children
 
 
-# ----------------------- NODOS Y DIBUJADO -----------------------
+# ----------------------- FORMACÍON DE NODOS Y DIBUJADO -----------------------
 
 def create_group_nodes(resource_list, nodes):
     """
     Un nodo por servicio dentro del cluster (con ×N si hay varios recursos del mismo servicio).
-    Todos los recursos del grupo apuntan al mismo nodo.
+    Todos los recursos del grupo van al mismo nodo.
     """
     groups = defaultdict(list)
     for r in resource_list:
         cls = node_class(r)
-        if cls is not None:  # vpc, subnet, security group: sin icono
+        if cls is not None:  # vpc, subnet y security group sin icono
             groups[cls].append(r)
 
     for cls, members in groups.items():
@@ -76,7 +76,7 @@ def create_group_nodes(resource_list, nodes):
 
 
 def render_nodes(resource_list, subnets_by_vpc, children, nodes):
-    """Crea todos los nodos respetando la jerarquía VPC > subnet."""
+    """Muestra todos los nodos siguiendo la jerarquía VPC > subnet."""
     create_group_nodes(children[None], nodes)
 
     for vpc in (r for r in resource_list if r.type == "vpc"):
@@ -88,7 +88,7 @@ def render_nodes(resource_list, subnets_by_vpc, children, nodes):
 
 
 def render_edges(resource_list, index, nodes):
-    pairs = {}
+    pairs = defaultdict(set)
     for r in resource_list:
         for rel_type, target, source in resolve(r, index):
             if rel_type in HIERARCHY_RELATIONS:
@@ -96,16 +96,17 @@ def render_edges(resource_list, index, nodes):
             src, dst = nodes.get(r.id), nodes.get(target.id)
             if src is None or dst is None or src is dst:
                 continue
-            pairs.setdefault((id(src), id(dst)), (src, dst, set()))[2].add(source)
+            # una flecha por par de nodos
+            pairs[src, dst].add(source)
 
-    for src, dst, sources in pairs.values():
+    for (src, dst), sources in pairs.items():
         style = "solid" if "config" in sources else "dashed"
         src >> Edge(style=style) >> dst
 
 
 # ----------------------- MAIN -----------------------
 
-def main(input_path="discovery_results_01.json", output_name="infra"):
+def main(input_path="discovery_results.json", output_name="infra"):
     resources = load_resources(input_path)
     index = build_index(resources)
     graph_attr = {
@@ -115,7 +116,7 @@ def main(input_path="discovery_results_01.json", output_name="infra"):
         "splines": "spline"
     }
 
-    nodes = {}  # resource.id -> nodo de diagrams (compartido por los recursos de un grupo)
+    nodes = {}  # resource.id: nodo de diagrams
     with Diagram("Infraestructura", filename=output_name, show=False, graph_attr=graph_attr):
         for region in sorted({r.region for r in resources if r.region}):
             in_region = [r for r in resources if r.region == region]
