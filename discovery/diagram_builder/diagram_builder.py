@@ -77,7 +77,10 @@ def create_group_nodes(resource_list, nodes):
 
 
 def render_nodes(resource_list, subnets_by_vpc, children, nodes):
-    """Muestra todos los nodos siguiendo la jerarquía VPC > subnet."""
+    """
+    Muestra todos los nodos siguiendo la jerarquía VPC > subred
+    (primero crea el VPC y sus recursos, después crea las subredes y sus recursos).
+    """
     create_group_nodes(children[None], nodes)
 
     for vpc in (r for r in resource_list if r.type == "vpc"):
@@ -97,7 +100,7 @@ def render_edges(resource_list, index, nodes):
             src, dst = nodes.get(r.id), nodes.get(target.id)
             if src is None or dst is None or src is dst:
                 continue
-            # una flecha por par de nodos
+            # una única flecha por par de nodos
             pairs[src, dst].add(source)
 
     for (src, dst), sources in pairs.items():

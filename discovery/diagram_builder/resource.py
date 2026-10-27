@@ -33,9 +33,10 @@ def infer_sg_links(resources):
     """A -> B si algún SG de B admite entrada desde algún SG de A (misma región)."""
     sg_types = {"instance", "db-instance", "aurora", "load_balancer", "cache_cluster"}
 
-    ingress = {}  # (región, sg): SGs origen permitidos
+    ingress = {}  # (región, sg): SGs con tráfico entrante permitido
     members_by_sg = defaultdict(list)  # (región, sg): recursos miembros del SG
 
+    # Obtención de diccionario ingress y members_by_sg
     for r in resources:
         if r.type == "security_group":
             ingress[(r.region, r.id)] = {
@@ -46,6 +47,7 @@ def infer_sg_links(resources):
                     members_by_sg[(r.region, x.target_id)].append(r)
 
     nuevas = defaultdict(set)  # (tipo, id) origen: {(tipo, id) destino}
+    # Conversión de relaciones entre SGs a relaciones entre recursos de los SGs
     for dst in resources:
         if dst.type not in sg_types:
             continue
@@ -53,7 +55,7 @@ def infer_sg_links(resources):
             if x.type != "security_group":
                 continue
             for origen_sg in ingress.get((dst.region, x.target_id), ()):
-                # SG que se admite a sí mismo no genera aristas entre sus miembros
+                # un SG que se admite a sí mismo no genera aristas entre sus miembros
                 if origen_sg == x.target_id:
                     continue
                 for src in members_by_sg.get((dst.region, origen_sg), ()):
@@ -61,6 +63,7 @@ def infer_sg_links(resources):
                         nuevas[(src.type, src.id)].add((dst.type, dst.id))
 
     out = []
+    # Añadido de relaciones de SG inferidas a los recursos
     for r in resources:
         # No se añaden relaciones que el recurso ya tiene
         existen = {(x.type, x.target_id) for x in r.relations}
@@ -74,11 +77,13 @@ def infer_sg_links(resources):
 def expand_wildcards(resources):
     """Relación (tipo, "*") -> una relación por cada recurso de ese tipo (en la misma región)"""
     by_type = defaultdict(list)
+    # Agrupación de recursos por tipo
     for r in resources:
         if r.id:
             by_type[r.type].append(r)
 
     out = []
+    # Sustitución de relaciones comodín ("*") por relaciones a cada recurso de ese tipo
     for r in resources:
         if not any(x.target_id == "*" for x in r.relations):
             out.append(r)
