@@ -11,24 +11,34 @@ de listar recursos de un servicio en un formato común que siga la siguiente pla
     "relations": ...
 }
 """
-import io
-import zipfile
-from urllib import request
 import json
 import re
 import boto3
 from botocore.exceptions import ClientError
+from typing import Iterator, Callable, Any, Optional, Dict, List, Set
 
 
-def rel(rel_type, target_id, source="config"):
+def rel(rel_type: str, target_id: str, source: str = "config") -> Dict[str, str]:
     return {"type": rel_type, "resource_id": target_id, "source": source}
 
 
-def record(service, resource_type, resource_id, arn=None, region=None, az=None, relations=None):
+def tag_name(tags: Optional[List[Dict]]) -> Optional[str]:
+    return next((t["Value"] for t in tags or [] if t.get("Key") == "Name"), None)
+
+
+def record(service: str,
+           resource_type: str,
+           resource_id: Optional[str],
+           name: Optional[str] = None,
+           arn: Optional[str] = None,
+           region: Optional[List[str]] = None,
+           az: Optional[List[str]] = None,
+           relations: Optional[List[Dict[str, str]]] = None) -> Dict:
     return {
         "service": service,
         "resource_type": resource_type,
         "resource_id": resource_id,
+        "name": name,
         "region": region,
         "availability_zone": az,
         "arn": arn,
@@ -36,49 +46,17 @@ def record(service, resource_type, resource_id, arn=None, region=None, az=None, 
     }
 
 
-def make_arn(ctx, service, resource, region=True):
+def make_arn(ctx: Dict, service: str, resource: str, region: bool = True) -> str:
     reg = ctx["region"] if region else ""
-    if service in {"apigateway", "apigatewayv2"}:
+    if service == "apigateway":
         return f"arn:{ctx['partition']}:{service}:{reg}::/{resource}"
     return f"arn:{ctx['partition']}:{service}:{reg}:{ctx['account']}:{resource}"
 
 
 _LAMBDA_ARN_RE = re.compile(r"arn:[\w-]+:lambda:[\w-]*:\d*:function:([\w-]+)")
-_PY_SDK = re.compile(r"""boto3\.(?:client|resource)\(\s*['"]([\w-]+)['"]""")
-
-_BOTO_TO_TYPES = {
-    "dynamodb": ["ddb_table"], "s3": ["bucket"], "sqs": ["queue"], "sns": ["topic"],
-    "stepfunctions": ["state_machine"], "sfn": ["state_machine"],
-    "rds": ["db-instance", "aurora"], "elasticache": ["cache_cluster"], "lambda": ["function"]
-}
 
 
-def _download(url):
-    with request.urlopen(url, timeout=30) as r:
-        return r.read()
-
-
-def code_services(ctx, f):
-    if f.get("PackageType") != "Zip":
-        return set()
-    try:
-        url = _client(ctx, "lambda").get_function(FunctionName=f["FunctionName"])["Code"]["Location"]
-        found = set()
-        with zipfile.ZipFile(io.BytesIO(_download(url))) as z:
-            for n in z.namelist():
-                if n.endswith(".py"):
-                    src = z.read(n).decode("utf-8", "ignore")
-                    found.update(_PY_SDK.findall(src))
-    except (ClientError, OSError, zipfile.BadZipFile):
-        return set()
-    return found
-
-
-def code_rels(services):
-    return [rel(t, "*", source="code") for s in sorted(services) for t in _BOTO_TO_TYPES.get(s, [])]
-
-
-def _destination_rels(arn):
+def _destination_rels(arn: str) -> List[Dict]:
     service = arn.split(":")[2]
     if service == "lambda":
         return lambda_rels(arn)
@@ -89,14 +67,14 @@ def _destination_rels(arn):
     return []
 
 
-def lambda_destinations(ctx, f):
+def lambda_destinations(ctx: Dict, lambda_func: Dict) -> List[Dict]:
     arns = []
-    dlq = (f.get("DeadLetterConfig") or {}).get("TargetArn")
+    dlq = (lambda_func.get("DeadLetterConfig") or {}).get("TargetArn")
     if dlq:
         arns.append(dlq)
     try:
         for page in _pages(_client(ctx, "lambda"), "list_function_event_invoke_configs",
-                           FunctionName=f["FunctionName"]):
+                           FunctionName=lambda_func["FunctionName"]):
             for c in page["FunctionEventInvokeConfigs"]:
                 for k in ("OnSuccess", "OnFailure"):
                     d = (c.get("DestinationConfig") or {}).get(k, {}).get("Destination")
@@ -108,14 +86,54 @@ def lambda_destinations(ctx, f):
     return list({(r["type"], r["resource_id"]): r for r in rels}.values())  # Se eliminan duplicados
 
 
-def lambda_rels(*texts):
-    """Busca ARNs de funciones Lambda en textos (ARNs, URIs de API Gateway...) y devuelve
-    relaciones sin duplicados."""
+_ENV_TARGETS = {"ddb_table", "bucket", "queue", "topic", "state_machine", "function", "db-instance", "aurora", "cache_cluster"}
+_MIN_KEY_LEN = 3
+
+
+def _env_values(f: Dict) -> Set[str]:
+    env = (f.get("Environment") or {}).get("Variables") or {}
+    return {v for v in env.values() if isinstance(v, str) and v}
+
+
+def _keys(res: Dict) -> Set:
+    keys = {res["resource_id"], res.get("name"), res.get("arn")}
+    arn = res.get("arn") or ""
+    if arn.startswith("arn:"):
+        keys.add(arn.split(":")[-1].split("/")[-1])
+    return {k for k in keys if k and len(k) >= _MIN_KEY_LEN}
+
+
+def _matches(key: str, values: Set[str]) -> bool:
+    # exacto, sufijo (URL de SQS, ARN) o endpoint (<nombre>.xxx.rds.amazonaws.com)
+    return any(v == key or v.endswith(("/" + key, ":" + key)) or v.startswith(key + ".")
+               for v in values)
+
+
+def resolve_env_relations(resources: List[Dict]) -> None:
+    """Relaciona cada Lambda con los recursos cuyo id/nombre/ARN aparece en el valor
+    de alguna de sus variables de entorno. Elimina siempre el campo temporal _evidence."""
+    for r in resources:
+        values = r.pop("_evidence", None)
+        if not values:
+            continue
+        found = {(x["type"], x["resource_id"]) for x in r["relations"]}
+        for cand in resources:
+            if cand is r or cand["resource_type"] not in _ENV_TARGETS:
+                continue
+            if cand["resource_type"] != "bucket" and cand["region"] != r["region"]:
+                continue  # los buckets pueden estar en otra región
+            if (cand["resource_type"], cand["resource_id"]) in found:
+                continue
+            if any(_matches(k, values) for k in _keys(cand)):
+                r["relations"].append(rel(cand["resource_type"], cand["resource_id"], source="env"))
+
+def lambda_rels(*texts: str) -> List[Dict]:
+    """Busca ARNs de funciones Lambda en textos y devuelve relaciones sin duplicados."""
     names = dict.fromkeys(n for t in texts if t for n in _LAMBDA_ARN_RE.findall(t))
     return [rel("function", n) for n in names]
 
 
-def lambda_consumers(ctx, source_arn):
+def lambda_consumers(ctx: Dict, source_arn: str) -> List[Dict]:
     """Funciones Lambda suscritas (event source mapping) a un SQS, stream de DynamoDB, etc."""
     if not source_arn:
         return []
@@ -128,7 +146,7 @@ def lambda_consumers(ctx, source_arn):
     return lambda_rels(*arns)
 
 
-def sqs_url_to_arn(ctx, url):
+def sqs_url_to_arn(ctx, url) -> str:
     """Convierte la URL de una cola de SQS en su ARN"""
     _, _, host, account, name = url.split("/")
     return f"arn:{ctx['partition']}:sqs:{host.split('.')[1]}:{account}:{name}"
@@ -138,7 +156,7 @@ def sqs_url_to_arn(ctx, url):
 # Convención: _map_<boto3_client>_<operacion>
 # Cada mapper recibe una página de respuesta y el contexto, y produce records.
 
-def _map_ec2_describe_instances(resp, ctx):
+def _map_ec2_describe_instances(resp: Dict, ctx: Dict) -> Iterator[Dict]:
     for res in resp["Reservations"]:
         for i in res["Instances"]:
             if i["State"]["Name"] != "running":
@@ -153,6 +171,7 @@ def _map_ec2_describe_instances(resp, ctx):
                     relations.append(rel("security_group", sg["GroupId"]))
             yield record(
                 "ec2", "instance", i["InstanceId"],
+                name=tag_name(i.get("Tags")),
                 arn=make_arn(ctx, "ec2", f"instance/{i['InstanceId']}"),
                 region=ctx["region"],
                 az=i.get("Placement", {}).get("AvailabilityZone"),
@@ -160,30 +179,32 @@ def _map_ec2_describe_instances(resp, ctx):
             )
 
 
-def _map_ec2_describe_volumes(resp, ctx):
+def _map_ec2_describe_volumes(resp: Dict, ctx: Dict) -> Iterator[Dict]:
     for v in resp["Volumes"]:
         relations = [rel("instance", a["InstanceId"]) for a in v.get("Attachments", [])]
         yield record(
             "ec2", "volume", v["VolumeId"],
             arn=make_arn(ctx, "ec2", f"volume/{v['VolumeId']}"),
+            name=tag_name(v.get("Tags")),
             region=ctx["region"],
             az=v.get("AvailabilityZone"),
             relations=relations
         )
 
 
-def _map_ec2_describe_vpcs(resp, ctx):
+def _map_ec2_describe_vpcs(resp: Dict, ctx: Dict) -> Iterator[Dict]:
     for v in resp["Vpcs"]:
         if v["IsDefault"]:
             continue
         yield record(
             "ec2", "vpc", v["VpcId"],
+            name=tag_name(v.get("Tags")),
             arn=make_arn(ctx, "ec2", f"vpc/{v['VpcId']}"),
             region=ctx["region"]
         )
 
 
-def _map_s3_list_buckets(resp, ctx):
+def _map_s3_list_buckets(resp: Dict, ctx: Dict) -> Iterator[Dict]:
     s3 = _client(ctx, "s3")
     for b in resp["Buckets"]:
         notif = s3.get_bucket_notification_configuration(Bucket=b["Name"])
@@ -192,13 +213,14 @@ def _map_s3_list_buckets(resp, ctx):
         )
         yield record(
             "s3", "bucket", b["Name"],
+            name=b["Name"],
             arn=f"arn:{ctx['partition']}:s3:::{b['Name']}",
             region=s3.get_bucket_location(Bucket=b["Name"])["LocationConstraint"] or "us-east-1",
             relations=relations
         )
 
 
-def _map_rds_describe_db_instances(resp, ctx):
+def _map_rds_describe_db_instances(resp: Dict, ctx: Dict) -> Iterator[Dict]:
     for d in resp["DBInstances"]:
         subnet_group = d.get("DBSubnetGroup", {})
         relations = [rel("subnet", s["SubnetIdentifier"]) for s in subnet_group.get("Subnets", [])]
@@ -214,6 +236,7 @@ def _map_rds_describe_db_instances(resp, ctx):
                 relations.append(rel("security_group", sg["VpcSecurityGroupId"]))
         yield record(
             "rds", "db-instance", d["DBInstanceIdentifier"],
+            name=d["DBInstanceIdentifier"],
             arn=d.get("DBInstanceArn"),
             region=ctx["region"],
             az=azs[0] if len(azs) == 1 else azs,
@@ -221,7 +244,7 @@ def _map_rds_describe_db_instances(resp, ctx):
         )
 
 
-def _map_lambda_list_functions(resp, ctx):
+def _map_lambda_list_functions(resp: Dict, ctx: Dict) -> Iterator[Dict]:
     default_lambdas = (
         "MainMonitoringFunction", "RoleCreationFunction", "RedshiftOverwatch",
         "ModLabRole", "RedshiftEventSubscription"
@@ -230,15 +253,18 @@ def _map_lambda_list_functions(resp, ctx):
         if f["FunctionName"] in default_lambdas:
             # En el entorno del Learner Lab hay Lambdas creadas por defecto, ajenas a la infraestructura desplegada
             continue
-        yield record(
+        rec = record(
             "lambda", "function", f["FunctionName"],
+            name=f["FunctionName"],
             arn=f.get("FunctionArn"),
             region=ctx["region"],
-            relations=lambda_destinations(ctx, f) + code_rels(code_services(ctx, f))
+            relations=lambda_destinations(ctx, f),
         )
+        rec["_evidence"] = _env_values(f)   # temporal, resolve_env_relations lo elimina
+        yield rec
 
 
-def _map_ec2_describe_subnets(resp, ctx):
+def _map_ec2_describe_subnets(resp: Dict, ctx: Dict) -> Iterator[Dict]:
     ec2 = _client(ctx, "ec2")
     vpcs = ec2.describe_vpcs(
         Filters=[{"Name": "is-default", "Values": ["true"]}]
@@ -251,6 +277,7 @@ def _map_ec2_describe_subnets(resp, ctx):
         relations = [rel("vpc", s["VpcId"])]
         yield record(
             "ec2", "subnet", s["SubnetId"],
+            name=tag_name(s.get("Tags")),
             arn=s.get("SubnetArn"),
             region=ctx["region"],
             az=s.get("AvailabilityZone"),
@@ -258,7 +285,7 @@ def _map_ec2_describe_subnets(resp, ctx):
         )
 
 
-def _map_ec2_describe_security_groups(resp, ctx):
+def _map_ec2_describe_security_groups(resp: Dict, ctx: Dict) -> Iterator[Dict]:
     for sg in resp["SecurityGroups"]:
         if sg["GroupName"] == "default":
             continue
@@ -269,13 +296,14 @@ def _map_ec2_describe_security_groups(resp, ctx):
         ]
         yield record(
             "ec2", "security_group", sg["GroupId"],
+            name=tag_name(sg.get("Tags")),
             arn=sg.get("SecurityGroupArn"),
             region=ctx["region"],
             relations=relations
         )
 
 
-def _map_apigateway_get_rest_apis(resp, ctx):
+def _map_apigateway_get_rest_apis(resp: Dict, ctx: Dict) -> Iterator[Dict]:
     apigw = _client(ctx, "apigateway")
     for a in resp["items"]:
         refs = []
@@ -287,29 +315,14 @@ def _map_apigateway_get_rest_apis(resp, ctx):
             refs.extend(x.get("authorizerUri") for x in page["items"])
         yield record(
             "apigateway", "restapi", a["id"],
+            name=a["name"],
             arn=make_arn(ctx, "apigateway", f"restapis/{a["id"]}"),
             region=ctx["region"],
             relations=lambda_rels(*refs)
         )
 
 
-def _map_apigatewayv2_get_apis(resp, ctx):
-    apigw = _client(ctx, "apigatewayv2")
-    for a in resp["Items"]:
-        refs = []
-        for page in _pages(apigw, "get_integrations", ApiId=a["ApiId"]):
-            refs.extend(i.get("IntegrationUri") for i in page["Items"])
-        for page in _pages(apigw, "get_authorizers", ApiId=a["ApiId"]):
-            refs.extend(x.get("AuthorizerUri") for x in page["Items"])
-        yield record(
-            "apigatewayv2", "api", a["ApiId"],
-            arn=make_arn(ctx, "apigateway", f"apis/{a["ApiId"]}"),
-            region=ctx["region"],
-            relations=lambda_rels(*refs)
-        )
-
-
-def _map_rds_describe_db_clusters(resp, ctx):
+def _map_rds_describe_db_clusters(resp: Dict, ctx: Dict) -> Iterator[Dict]:
     for d in resp["DBClusters"]:
         if not d["Engine"].startswith("aurora"):
             continue  # se ignoran clusters que no sean Aurora (DocumentDB, Neptune...)
@@ -327,6 +340,7 @@ def _map_rds_describe_db_clusters(resp, ctx):
                 relations.append(rel("vpc", groups["VpcId"]))
         yield record(
             "rds", "aurora", d["DbClusterResourceId"],
+            name=d["DBClusterIdentifier"],
             arn=d.get("DBClusterArn"),
             region=ctx["region"],
             az=az,
@@ -334,19 +348,20 @@ def _map_rds_describe_db_clusters(resp, ctx):
         )
 
 
-def _map_dynamodb_list_tables(resp, ctx):
+def _map_dynamodb_list_tables(resp: Dict, ctx: Dict) -> Iterator[Dict]:
     ddb = _client(ctx, "dynamodb")
     for t in resp["TableNames"]:
         t_data = ddb.describe_table(TableName=t)["Table"]
         yield record(
-            "dynamodb", "ddb_table", t_data["TableId"],
+            "dynamodb", "ddb_table", t_data["TableName"],
+            name=t_data["TableName"],
             arn=t_data.get("TableArn"),
             region=ctx["region"],
             relations=lambda_consumers(ctx, t_data.get("LatestStreamArn"))
         )
 
 
-def _map_autoscaling_describe_auto_scaling_groups(resp, ctx):
+def _map_autoscaling_describe_auto_scaling_groups(resp: Dict, ctx: Dict) -> Iterator[Dict]:
     ec2 = _client(ctx, "ec2")
     for a in resp["AutoScalingGroups"]:
         subnets = [s for s in a.get("VPCZoneIdentifier", "").split(",") if s]
@@ -357,13 +372,10 @@ def _map_autoscaling_describe_auto_scaling_groups(resp, ctx):
             subnet_info = ec2.describe_subnets(SubnetIds=subnets)["Subnets"]
             for vpc_id in dict.fromkeys(s["VpcId"] for s in subnet_info):
                 relations.append(rel("vpc", vpc_id))
-        tgs = a.get("TargetGroupARNs", [])
-        if tgs:
-            for tg in _client(ctx, "elbv2").describe_target_groups(TargetGroupArns=tgs)["TargetGroups"]:
-                relations += [rel("load_balancer", arn.split("/")[2]) for arn in tg.get("LoadBalancerArns", [])]
         az = a.get("AvailabilityZones", [])
         yield record(
             "autoscaling", "autoscaling_group", a["AutoScalingGroupName"],
+            name=a["AutoScalingGroupName"],
             arn=a.get("AutoScalingGroupARN"),
             region=ctx["region"],
             az=az if len(az) > 1 else az[0] if len(az) == 1 else None,
@@ -371,7 +383,7 @@ def _map_autoscaling_describe_auto_scaling_groups(resp, ctx):
         )
 
 
-def _map_elasticbeanstalk_describe_environments(resp, ctx):
+def _map_elasticbeanstalk_describe_environments(resp: Dict, ctx: Dict) -> Iterator[Dict]:
     eb = _client(ctx, "elasticbeanstalk")
     for e in resp["Environments"]:
         resources = eb.describe_environment_resources(
@@ -379,10 +391,10 @@ def _map_elasticbeanstalk_describe_environments(resp, ctx):
         )["EnvironmentResources"]
         relations = []
         for relation_type, items, id_key in (
-            ("autoscaling_group", resources.get("AutoScalingGroups", []), "Name"),
-            ("instance", resources.get("Instances", []), "Id"),
-            ("load_balancer", resources.get("LoadBalancers", []), "Name"),
-            ("queue", resources.get("Queues", []), "URL")
+                ("autoscaling_group", resources.get("AutoScalingGroups", []), "Name"),
+                ("instance", resources.get("Instances", []), "Id"),
+                ("load_balancer", resources.get("LoadBalancers", []), "Name"),
+                ("queue", resources.get("Queues", []), "URL")
         ):
             if relation_type == "queue":
                 relations.extend(rel(relation_type, sqs_url_to_arn(ctx, item["URL"])) for item in items)
@@ -390,22 +402,24 @@ def _map_elasticbeanstalk_describe_environments(resp, ctx):
                 relations.extend(rel(relation_type, item[id_key]) for item in items)
         yield record(
             "elasticbeanstalk", "environment", e["EnvironmentId"],
+            name=e["EnvironmentName"],
             arn=e.get("EnvironmentArn"),
             region=ctx["region"],
             relations=relations
         )
 
 
-def _map_ecr_describe_repositories(resp, ctx):
+def _map_ecr_describe_repositories(resp: Dict, ctx: Dict) -> Iterator[Dict]:
     for r in resp["repositories"]:
         yield record(
             "ecr", "repository", r["repositoryArn"],
+            name=r["repositoryName"],
             arn=r.get("repositoryArn"),
             region=ctx["region"]
         )
 
 
-def _map_ecs_list_clusters(resp, ctx):
+def _map_ecs_list_clusters(resp: Dict, ctx: Dict) -> Iterator[Dict]:
     clusters_arns = resp["clusterArns"]
     if not clusters_arns:
         return  # describe_clusters sin lista devolvería el cluster "default"
@@ -414,14 +428,36 @@ def _map_ecs_list_clusters(resp, ctx):
     for i in range(0, len(clusters_arns), 100):
         chunk = clusters_arns[i:i + 100]
         for c in ecs.describe_clusters(clusters=chunk)["clusters"]:
+            cluster_arn = c["clusterArn"]
+            relations = []
+
+            ci_arns = [arn
+                for page in _pages(ecs, "list_container_instances", cluster=cluster_arn)
+                for arn in page.get("containerInstanceArns", [])
+            ]
+            if ci_arns:
+                for ci in ecs.describe_container_instances(cluster=cluster_arn, containerInstances=ci_arns)["containerInstances"]:
+                        ec2_relations = [rel("instance", ci["ec2InstanceId"])] if ci.get("ec2InstanceId") else []
+                        relations += ec2_relations
+
+            task_arns = [arn
+                for page in _pages(ecs, "list_tasks", cluster=cluster_arn)
+                for arn in page.get("taskArns", [])
+            ]
+            if task_arns:
+                for task in ecs.describe_tasks(cluster=cluster_arn, tasks=task_arns)["tasks"]:
+                    if task.get("launchType") == "FARGATE" or task.get("capacityProviderName") in {"FARGATE", "FARGATE_SPOT"}:
+                        relations += [rel("task", task["taskArn"])]
             yield record(
-                "ecs", "cluster", c["clusterArn"],
+                "ecs", "cluster", cluster_arn,
+                name=c["clusterName"],
                 arn=c.get("clusterArn"),
-                region=ctx["region"]
+                region=ctx["region"],
+                relations=relations
             )
 
 
-def _map_elbv2_describe_load_balancers(resp, ctx):
+def _map_elbv2_describe_load_balancers(resp: Dict, ctx: Dict) -> Iterator[Dict]:
     elbv2 = _client(ctx, "elbv2")
     for lb in resp["LoadBalancers"]:
         relations = [rel("vpc", lb["VpcId"])]
@@ -442,6 +478,7 @@ def _map_elbv2_describe_load_balancers(resp, ctx):
         ]
         yield record(
             "elbv2", "load_balancer", lb["LoadBalancerName"],
+            name=lb["LoadBalancerName"],
             arn=lb.get("LoadBalancerArn"),
             region=ctx["region"],
             az=availability_zones[0] if len(availability_zones) == 1 else availability_zones,
@@ -449,7 +486,7 @@ def _map_elbv2_describe_load_balancers(resp, ctx):
         )
 
 
-def _map_elasticache_describe_cache_clusters(resp, ctx):
+def _map_elasticache_describe_cache_clusters(resp: Dict, ctx: Dict) -> Iterator[Dict]:
     for c in resp["CacheClusters"]:
         availability_zones = list(dict.fromkeys(
             node["CustomerAvailabilityZone"]
@@ -469,6 +506,7 @@ def _map_elasticache_describe_cache_clusters(resp, ctx):
                 relations.append(rel("vpc", grp["VpcId"]))
         yield record(
             "elasticache", "cache_cluster", c["CacheClusterId"],
+            name=c["CacheClusterId"],
             arn=c.get("ARN"),
             region=ctx["region"],
             az=az,
@@ -476,7 +514,7 @@ def _map_elasticache_describe_cache_clusters(resp, ctx):
         )
 
 
-def _map_ecs_list_tasks(resp, ctx):
+def _map_ecs_list_tasks(resp: Dict, ctx: Dict) -> Iterator[Dict]:
     # AWS Fargate
     tasks_arns = resp["taskArns"]
     if not tasks_arns:
@@ -488,7 +526,7 @@ def _map_ecs_list_tasks(resp, ctx):
     for i in range(0, len(tasks_arns), 100):
         chunk = tasks_arns[i:i + 100]
         for t in ecs.describe_tasks(tasks=chunk, **cluster_arg)["tasks"]:
-            relations = [rel("cluster", ctx["cluster"])]
+            relations = []
             for attachment in t.get("attachments", []):
                 if attachment["type"] == "ElasticNetworkInterface":
                     details = {item["name"]: item["value"] for item in attachment.get("details", [])}
@@ -496,6 +534,7 @@ def _map_ecs_list_tasks(resp, ctx):
                         relations.append(rel("subnet", details["subnetId"]))
             yield record(
                 "ecs", "task", t["taskArn"],
+                name=t["taskArn"].split("/")[-1],
                 arn=t.get("taskArn"),
                 region=ctx["region"],
                 az=t.get("availabilityZone"),
@@ -503,7 +542,7 @@ def _map_ecs_list_tasks(resp, ctx):
             )
 
 
-def _map_sns_list_topics(resp, ctx):
+def _map_sns_list_topics(resp: Dict, ctx: Dict) -> Iterator[Dict]:
     sns = _client(ctx, "sns")
     for t in resp.get("Topics", []):
         topic_arn = t["TopicArn"]
@@ -514,13 +553,14 @@ def _map_sns_list_topics(resp, ctx):
         relations += [rel("queue", s["Endpoint"]) for s in subscriptions if s.get("Protocol") == "sqs"]
         yield record(
             "sns", "topic", topic_arn,
+            name=topic_arn.split(":")[-1],
             arn=topic_arn,
             region=ctx["region"],
             relations=relations
         )
 
 
-def _map_sqs_list_queues(resp, ctx):
+def _map_sqs_list_queues(resp: Dict, ctx: Dict) -> Iterator[Dict]:
     sqs = _client(ctx, "sqs")
     for q in resp.get("QueueUrls", []):
         attrs = sqs.get_queue_attributes(
@@ -541,13 +581,14 @@ def _map_sqs_list_queues(resp, ctx):
         relations.extend(lambda_consumers(ctx, arn))
         yield record(
             "sqs", "queue", arn,
+            name=arn.split(":")[-1],
             arn=arn,
             region=ctx["region"],
             relations=relations
         )
 
 
-def _map_stepfunctions_list_state_machines(resp, ctx):
+def _map_stepfunctions_list_state_machines(resp: Dict, ctx: Dict) -> Iterator[Dict]:
     sfn = _client(ctx, "stepfunctions")
     for m in resp.get("stateMachines", []):
         arn = m["stateMachineArn"]
@@ -555,20 +596,21 @@ def _map_stepfunctions_list_state_machines(resp, ctx):
         relations = lambda_rels(details.get("definition"))
         yield record(
             "stepfunctions", "state_machine", m["name"],
+            name=m["name"],
             arn=arn,
             region=ctx["region"],
             relations=relations
         )
 
 
-def get_mapper(client, operation):
+def get_mapper(client: str, operation: str) -> Optional[Callable[[Dict, Dict], Iterator[Dict]]]:
     """Devuelve el mapper de (client, operation) o None si no existe."""
     return globals().get(f"_map_{client}_{operation}")
 
 
 # ----------------------- ENTRADA -----------------------
 
-def _context(session, region):
+def _context(session: Any, region: str) -> Dict:
     sts = session.client("sts")
     ident = sts.get_caller_identity()
     return {
@@ -579,20 +621,20 @@ def _context(session, region):
     }
 
 
-def _client(ctx, service):
+def _client(ctx: Dict, service: str) -> Any:
     """Cliente de boto3 con la misma sesión y región que se está recorriendo."""
     return ctx["session"].client(service, region_name=ctx["region"])
 
 
-# Operaciones que actuan sobre un recurso padre y, si no se les indica, miran solo el valor por
-# defecto (ecs.list_tasks -> cluster "default"). Se ejecutan una vez por cada padre existente.
-# (servicio, operacion): (operacion que lista los padres, clave con sus ids, parametro de la operacion)
-_PER_PARENT = {
+# Operaciones que actuan sobre un recurso previo y, si no se les indica, miran solo el valor por
+# defecto (ecs.list_tasks -> cluster "default"). Se ejecutan una vez por cada operación previa existente.
+# (servicio, operacion): (operacion que lista el recurso previo, clave con sus ids, parametro de la operacion)
+_PREVIOUS_OPS = {
     ("ecs", "list_tasks"): ("list_clusters", "clusterArns", "cluster"),
 }
 
 
-def _pages(client, operation, **kwargs):
+def _pages(client: Any, operation: str, **kwargs) -> Iterator[Dict]:
     """Páginas de la respuesta de una operación, paginando si boto3 lo soporta."""
     if client.can_paginate(operation):
         yield from client.get_paginator(operation).paginate(**kwargs)
@@ -600,21 +642,24 @@ def _pages(client, operation, **kwargs):
         yield getattr(client, operation)(**kwargs)
 
 
-def call(service, operation, region=None, session=None, **kwargs):
+def call(service: str,
+         operation: str,
+         region: str,
+         session: Optional[Any] = None, **kwargs) -> Iterator[Dict]:
     """Ejecuta una operacion de boto3 y devuelve records normalizados."""
     session = session or boto3.Session()
     ctx = _context(session, region)
     client = session.client(service, region_name=region)
     mapper = get_mapper(service, operation)
 
-    parent = _PER_PARENT.get((service, operation))
-    param = parent[2] if parent else None
-    if parent and param not in kwargs:
-        parent_op, parent_key, _ = parent
+    previous = _PREVIOUS_OPS.get((service, operation))
+    param = previous[2] if previous else None
+    if previous and param not in kwargs:
+        previous_op, previous_key, _ = previous
         scopes = [
-            {**kwargs, param: parent_id}
-            for page in _pages(client, parent_op)
-            for parent_id in page[parent_key]
+            {**kwargs, param: previous_id}
+            for page in _pages(client, previous_op)
+            for previous_id in page[previous_key]
         ]
     else:
         scopes = [kwargs]

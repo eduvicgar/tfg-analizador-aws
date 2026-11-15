@@ -3,3 +3,4 @@ __pycache__/
 *.json
 !list.json
 *.png
+*.svg

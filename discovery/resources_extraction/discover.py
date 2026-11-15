@@ -1,15 +1,16 @@
 import time
 import json
 import sys
+from typing import Iterator, Optional, List, Any
 from botocore.exceptions import ClientError
-from .normalize_boto3 import call, get_mapper
+from .normalize_boto3 import call, get_mapper, resolve_env_relations
 
 
-def discover(config_path, regions=None, session=None):
+def _discover_raw(config_path: str,
+                  regions: List[str],
+                  session: Optional[Any] = None) -> Iterator[dict]:
     with open(config_path) as f:
         config = json.load(f)
-
-    regions = regions or [None]
 
     for name, cfg in config.items():
         client = cfg["boto3_client"]
@@ -30,12 +31,18 @@ def discover(config_path, regions=None, session=None):
                 print(f"[error] {name} ({region}): {e}", file=sys.stderr)
 
 
+def discover(config_path: str, regions: List[str], session: Optional[Any] = None) -> Iterator[dict]:
+    resources = list(_discover_raw(config_path, regions, session))
+    resolve_env_relations(resources)   # se ejecuta una vez, con todo ya descubierto
+    yield from resources
+
+
 if __name__ == "__main__":
     start = time.perf_counter()
 
     # uso: python3 discover.py list.json us-east-1
     path = sys.argv[1]
-    regions = sys.argv[2:] or None
+    regions = sys.argv[2:]
     with open("discovery_results.json", "w", encoding="utf-8") as output_file:
         json.dump(list(discover(path, regions)), output_file, indent=2)
 

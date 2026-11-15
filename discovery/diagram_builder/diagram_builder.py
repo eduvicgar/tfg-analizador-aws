@@ -1,3 +1,4 @@
+from typing import Dict, Iterator, Tuple
 import sys
 from collections import defaultdict
 from diagrams import Cluster, Diagram, Edge
@@ -10,14 +11,14 @@ HIERARCHY_RELATIONS = ("vpc", "subnet", "security_group")
 
 # ----------------------- ÍNDICE Y RELACIONES -----------------------
 
-def build_index(resource_list):
+def build_index(resource_list) -> Dict:
     index = {(r.type, r.id): r for r in resource_list if r.id}
     # fallback para relaciones cuyo tipo no coinciden con el tipo de recurso del destino
     index.update({r.id: r for r in resource_list if r.id})
     return index
 
 
-def resolve(resource, index):
+def resolve(resource, index) -> Iterator[Tuple]:
     for rel in resource.relations:
         target = index.get((rel.type, rel.target_id)) or index.get(rel.target_id)
         if target is not None:
@@ -26,7 +27,7 @@ def resolve(resource, index):
 
 # ----------------------- FORMACIÓN DE CLUSTERS -----------------------
 
-def group_by_parent(resource_list, index):
+def group_by_parent(resource_list, index) -> Tuple[Dict, Dict]:
     """
     Calcula dónde se encuentra cada recurso
 
@@ -58,40 +59,30 @@ def group_by_parent(resource_list, index):
 
 # ----------------------- FORMACÍON DE NODOS Y DIBUJADO -----------------------
 
-def create_group_nodes(resource_list, nodes):
-    """
-    Un nodo por servicio dentro del cluster (con ×N si hay varios recursos del mismo servicio).
-    Todos los recursos del grupo van al mismo nodo.
-    """
-    groups = defaultdict(list)
+def create_nodes(resource_list, nodes) -> None:
     for r in resource_list:
         cls = node_class(r)
         if cls is not None:  # vpc, subnet y security group sin icono
-            groups[cls].append(r)
-
-    for cls, members in groups.items():
-        label = cls.__name__ if len(members) == 1 else f"{cls.__name__} ×{len(members)}"
-        node = cls(label)
-        for m in members:
-            nodes[m.id] = node
+            node = cls(r.name) if r.name else cls(r.id)
+            nodes[r.id] = node
 
 
-def render_nodes(resource_list, subnets_by_vpc, children, nodes):
+def render_nodes(resource_list, subnets_by_vpc, children, nodes) -> None:
     """
-    Muestra todos los nodos siguiendo la jerarquía VPC > subred
+    Muestra todos los nodos siguiendo la jerarquía VPC -> subred
     (primero crea el VPC y sus recursos, después crea las subredes y sus recursos).
     """
-    create_group_nodes(children[None], nodes)
+    create_nodes(children[None], nodes)
 
     for vpc in (r for r in resource_list if r.type == "vpc"):
-        with Cluster(vpc.id):
-            create_group_nodes(children[vpc.id], nodes)
+        with Cluster(vpc.name, graph_attr={"fontsize": "16"}):
+            create_nodes(children[vpc.id], nodes)
             for subnet in subnets_by_vpc[vpc.id]:
-                with Cluster(subnet.id):
-                    create_group_nodes(children[subnet.id], nodes)
+                with Cluster(subnet.name, graph_attr={"margin": "20", "fontsize": "14"}):
+                    create_nodes(children[subnet.id], nodes)
 
 
-def render_edges(resource_list, index, nodes):
+def render_edges(resource_list, index, nodes) -> None:
     pairs = defaultdict(set)
     for r in resource_list:
         for rel_type, target, source in resolve(r, index):
@@ -110,7 +101,7 @@ def render_edges(resource_list, index, nodes):
 
 # ----------------------- MAIN -----------------------
 
-def main(input_path="discovery_results.json", output_name="infra"):
+def main(input_path="discovery_results.json", output_name="infra") -> None:
     resources = load_resources(input_path)
     index = build_index(resources)
     graph_attr = {
@@ -125,7 +116,7 @@ def main(input_path="discovery_results.json", output_name="infra"):
         for region in sorted({r.region for r in resources if r.region}):
             in_region = [r for r in resources if r.region == region]
             subnets_by_vpc, children = group_by_parent(in_region, index)
-            with Cluster(region):
+            with Cluster(region, graph_attr={"fontsize": "16"}):
                 render_nodes(in_region, subnets_by_vpc, children, nodes)
         render_edges(resources, index, nodes)
 

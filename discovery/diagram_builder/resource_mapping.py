@@ -1,3 +1,4 @@
+from typing import Any
 from diagrams.aws.compute import EC2, EC2AutoScaling, ECR, ECS, ElasticBeanstalk, Fargate, Lambda
 from diagrams.aws.database import Aurora, Dynamodb, ElastiCache, RDS
 from diagrams.aws.integration import SNS, SQS, StepFunctions
@@ -24,9 +25,6 @@ type_mapping = {
     },
     "apigateway": {
         "restapi": APIGateway,
-    },
-    "apigatewayv2": {
-        "api": APIGatewayEndpoint,
     },
     "elasticbeanstalk": {
         "environment": ElasticBeanstalk,
@@ -59,5 +57,5 @@ type_mapping = {
 }
 
 
-def node_class(resource):
+def node_class(resource) -> Any:
     return type_mapping.get(resource.service, {}).get(resource.type)

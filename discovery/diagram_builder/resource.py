@@ -1,13 +1,13 @@
 from collections import defaultdict
 from dataclasses import dataclass, replace
-from typing import NamedTuple
+from typing import NamedTuple, List, Optional, Tuple
 import json
 
 
 class Relation(NamedTuple):
     type: str
     target_id: str
-    source: str = "config"  # "config", "code" (Lambdas) o "inferred" (SGs)
+    source: str = "config"  # "config", "env" (Lambdas) o "inferred" (SGs)
 
 
 @dataclass(frozen=True)
@@ -15,21 +15,22 @@ class Resource:
     service: str
     type: str
     id: str
-    region: str | None
-    azs: tuple[str, ...]
-    arn: str | None
-    relations: tuple[Relation, ...]
+    name: Optional[str]
+    region: Optional[str]
+    azs: Tuple[str, ...]
+    arn: Optional[str]
+    relations: Tuple[Relation, ...]
 
     @classmethod
-    def from_dict(cls, d):
+    def from_dict(cls, d) -> "Resource":
         az = d.get("availability_zone")
         azs = tuple(az) if isinstance(az, list) else ((az,) if az else ())
         return cls(d["service"], d["resource_type"], d["resource_id"],
-                   d.get("region"), azs, d.get("arn"),
+                   d.get("name"), d.get("region"), azs, d.get("arn"),
                    tuple(Relation(r["type"], r["resource_id"], r.get("source", "config")) for r in d["relations"]))
 
 
-def infer_sg_links(resources):
+def infer_sg_links(resources) -> List:
     """A -> B si algún SG de B admite entrada desde algún SG de A (misma región)."""
     sg_types = {"instance", "db-instance", "aurora", "load_balancer", "cache_cluster"}
 
@@ -74,31 +75,6 @@ def infer_sg_links(resources):
     return out
 
 
-def expand_wildcards(resources):
-    """Relación (tipo, "*") -> una relación por cada recurso de ese tipo (en la misma región)"""
-    by_type = defaultdict(list)
-    # Agrupación de recursos por tipo
-    for r in resources:
-        if r.id:
-            by_type[r.type].append(r)
-
-    out = []
-    # Sustitución de relaciones comodín ("*") por relaciones a cada recurso de ese tipo
-    for r in resources:
-        if not any(x.target_id == "*" for x in r.relations):
-            out.append(r)
-            continue
-        rels = []
-        for x in r.relations:
-            if x.target_id == "*":
-                rels += [Relation(x.type, t.id, x.source) for t in by_type[x.type]
-                         if x.type == "bucket" or t.region == r.region]
-            else:
-                rels.append(x)
-        out.append(replace(r, relations=tuple(rels)))
-    return out
-
-
-def load_resources(path):
+def load_resources(path) -> List:
     with open(path, encoding="utf-8") as f:
-        return infer_sg_links(expand_wildcards([Resource.from_dict(d) for d in json.load(f)]))
+        return infer_sg_links([Resource.from_dict(d) for d in json.load(f)])

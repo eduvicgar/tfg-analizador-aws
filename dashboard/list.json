@@ -1,0 +1,113 @@
+{
+  "Amazon API Gateway (REST)": {
+    "boto3_client": "apigateway",
+    "discovery_operation": "get_rest_apis",
+    "global": false
+  },
+  "Amazon API Gateway (HTTP/WebSocket)": {
+    "boto3_client": "apigatewayv2",
+    "discovery_operation": "get_apis",
+    "global": false
+  },
+  "Amazon Aurora": {
+    "boto3_client": "rds",
+    "discovery_operation": "describe_db_clusters",
+    "global": false
+  },
+  "Amazon DynamoDB": {
+    "boto3_client": "dynamodb",
+    "discovery_operation": "list_tables",
+    "global": false
+  },
+  "Amazon EC2 Auto Scaling": {
+    "boto3_client": "autoscaling",
+    "discovery_operation": "describe_auto_scaling_groups",
+    "global": false
+  },
+  "AWS Elastic Beanstalk": {
+    "boto3_client": "elasticbeanstalk",
+    "discovery_operation": "describe_environments",
+    "global": false
+  },
+  "Amazon Elastic Compute Cloud (EC2)": {
+    "boto3_client": "ec2",
+    "discovery_operation": "describe_instances",
+    "global": false
+  },
+  "Amazon Elastic Container Registry (ECR)": {
+    "boto3_client": "ecr",
+    "discovery_operation": "describe_repositories",
+    "global": false
+  },
+  "Amazon Elastic Container Service (ECS)": {
+    "boto3_client": "ecs",
+    "discovery_operation": "list_clusters",
+    "global": false
+  },
+  "Elastic Load Balancing (ELB)": {
+    "boto3_client": "elbv2",
+    "discovery_operation": "describe_load_balancers",
+    "global": false
+  },
+  "Amazon ElastiCache": {
+    "boto3_client": "elasticache",
+    "discovery_operation": "describe_cache_clusters",
+    "global": false,
+    "params": {
+      "ShowCacheNodeInfo": true
+    }
+  },
+  "AWS Fargate": {
+    "boto3_client": "ecs",
+    "discovery_operation": "list_tasks",
+    "global": false,
+    "params": {
+      "launchType": "FARGATE"
+    }
+  },
+  "AWS Lambda": {
+    "boto3_client": "lambda",
+    "discovery_operation": "list_functions",
+    "global": false
+  },
+  "Amazon Relational Database Service (RDS)": {
+    "boto3_client": "rds",
+    "discovery_operation": "describe_db_instances",
+    "global": false
+  },
+  "Amazon Simple Notification Service (SNS)": {
+    "boto3_client": "sns",
+    "discovery_operation": "list_topics",
+    "global": false
+  },
+  "Amazon Simple Queue Service (SQS)": {
+    "boto3_client": "sqs",
+    "discovery_operation": "list_queues",
+    "global": false
+  },
+  "Amazon Simple Storage Service (S3)": {
+    "boto3_client": "s3",
+    "discovery_operation": "list_buckets",
+    "global": true
+  },
+  "AWS Step Functions": {
+    "boto3_client": "stepfunctions",
+    "discovery_operation": "list_state_machines",
+    "global": false
+  },
+  "Amazon Virtual Private Cloud (Amazon VPC)": {
+    "boto3_client": "ec2",
+    "discovery_operation": "describe_vpcs",
+    "global": false
+  },
+  "VPC Subnets": {
+    "boto3_client": "ec2",
+    "discovery_operation": "describe_subnets",
+    "global": false
+  },
+  "Security Groups": {
+    "boto3_client": "ec2",
+    "discovery_operation": "describe_security_groups",
+    "global": false
+  }
+}

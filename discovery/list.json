@@ -4,11 +4,6 @@
     "discovery_operation": "get_rest_apis",
     "global": false
   },
-  "Amazon API Gateway (HTTP/WebSocket)": {
-    "boto3_client": "apigatewayv2",
-    "discovery_operation": "get_apis",
-    "global": false
-  },
   "Amazon Aurora": {
     "boto3_client": "rds",
     "discovery_operation": "describe_db_clusters",
