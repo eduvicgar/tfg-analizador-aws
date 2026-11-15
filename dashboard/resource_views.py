@@ -3,8 +3,6 @@ from generic_renderer import render_fields
 
 
 def render_ec2_instance(details):
-    """Vista de una instancia EC2 con información de red, seguridad y almacenamiento."""
-
     # Información general
     st.subheader("Información general")
 
@@ -251,18 +249,6 @@ def render_subnet(details):
     st.subheader("Etiquetas")
     render_fields(details.get("tags") or {})
 
-
-RESOURCE_VIEWS = {
-    ("ec2", "instance"): render_ec2_instance,
-    ("lambda", "function"): render_lambda_function,
-    ("ec2", "vpc"): render_vpc,
-    ("ec2", "subnet"): render_subnet
-}
-
-
-# -----------------------------------------------------------------------------
-# Vistas adicionales
-# -----------------------------------------------------------------------------
 
 def _render_tags(details):
     tags = details.get("tags") or {}
@@ -621,9 +607,7 @@ def render_aurora_cluster(details):
         for member in members:
             role = "Writer" if member.get("is_writer") else "Reader"
 
-            with st.expander(
-                f'{member.get("instance_identifier") or "Instancia"} · {role}'
-            ):
+            with st.expander(f'{member.get("instance_identifier") or "Instancia"} · {role}'):
                 col1, col2 = st.columns(2)
 
                 col1.metric("Rol", role)
@@ -791,34 +775,6 @@ def render_apigateway_rest_api(details):
                 render_fields(integrations)
             else:
                 st.caption("No hay integraciones registradas para este recurso.")
-    _render_tags(details)
-
-
-def render_apigateway_http_api(details):
-    st.subheader("Información general")
-    col1, col2 = st.columns(2)
-    col1.metric("Protocolo", details.get("protocol_type") or "N/A")
-    col2.metric("Stages", len(details.get("stages") or []))
-    st.write("**Nombre:**", details.get("name") or "N/A")
-    st.write("**Endpoint:**", details.get("api_endpoint") or "N/A")
-
-    st.divider()
-    st.subheader("Stages")
-    stages = details.get("stages") or []
-    if stages:
-        st.table([{"Stage": stage.get("stage_name") or "N/A"} for stage in stages])
-
-    st.divider()
-    st.subheader("Routes")
-    routes = details.get("routes") or []
-    if routes:
-        st.table([{
-            "Ruta": route.get("route_key") or "N/A",
-            "Target": route.get("target") or "Sin integración",
-            "Autorización": route.get("authorization_type") or "N/A",
-        } for route in routes])
-    else:
-        st.caption("No hay rutas registradas.")
     _render_tags(details)
 
 
@@ -1006,10 +962,13 @@ def render_ecr_repository(details):
     _render_tags(details)
 
 
-# Se amplía el catálogo de vistas con los tipos de recurso presentes en el
-# inventario de ejemplo. Los recursos sin vista específica siguen usando el
-# renderizador genérico del dashboard.
-RESOURCE_VIEWS.update({
+# Se asigna a cada recurso su renderizador.
+# Los recursos sin vista específica usan el renderizador genérico del dashboard.
+RESOURCE_VIEWS = {
+    ("ec2", "instance"): render_ec2_instance,
+    ("lambda", "function"): render_lambda_function,
+    ("ec2", "vpc"): render_vpc,
+    ("ec2", "subnet"): render_subnet,
     ("ec2", "security_group"): render_security_group,
     ("ec2", "volume"): render_ebs_volume,
     ("rds", "db-instance"): render_rds_instance,
@@ -1019,7 +978,6 @@ RESOURCE_VIEWS.update({
     ("ecs", "task"): render_ecs_task,
     ("elbv2", "load_balancer"): render_load_balancer,
     ("apigateway", "restapi"): render_apigateway_rest_api,
-    ("apigatewayv2", "api"): render_apigateway_http_api,
     ("dynamodb", "ddb_table"): render_dynamodb_table,
     ("sqs", "queue"): render_sqs_queue,
     ("sns", "topic"): render_sns_topic,
@@ -1027,5 +985,5 @@ RESOURCE_VIEWS.update({
     ("autoscaling", "autoscaling_group"): render_autoscaling_group,
     ("elasticache", "cache_cluster"): render_elasticache_cluster,
     ("elasticbeanstalk", "environment"): render_elasticbeanstalk_environment,
-    ("ecr", "repository"): render_ecr_repository,
-})
+    ("ecr", "repository"): render_ecr_repository
+}
