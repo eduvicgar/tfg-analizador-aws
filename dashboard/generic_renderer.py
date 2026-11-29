@@ -26,24 +26,41 @@ def render_fields(data):
         st.write(data)
 
 
-def render_collection_status(resource):
-    status = resource.get("status", "UNKNOWN")
-    if status == "SUCCESS":
-        st.badge("Recopilación correcta", color="green")
-    elif status == "PARTIAL":
-        st.badge("Recopilación parcial", color="orange")
-    elif status == "FAILED":
-        st.badge("Recopilación fallida", color="red")
-        st.warning(
-            "No ha sido posible obtener la información de este recurso."
-        )
-    else:
-        st.badge(f"Estado: {status}")
+_STATUS_BADGES = {
+    "SUCCESS": ("green", "Recopilación correcta"),
+    "PARTIAL": ("orange", "Recopilación parcial"),
+    "FAILED": ("red", "Recopilación fallida"),
+}
 
-    # Mostrar advertencias
+
+def _status_badge_md(status):
+    color, text = _STATUS_BADGES.get(status, ("gray", f"Estado: {status}"))
+    return f":{color}-badge[{text}]"
+
+
+def _render_warnings(resource, status):
     warnings = resource.get("warnings") or []
-
     if warnings:
         with st.expander("Advertencias", expanded=(status == "FAILED")):
             for warning in warnings:
                 st.warning(warning)
+
+
+def render_resource_header(resource):
+    """Cabecera compacta: ARN, región y estado de recopilación en un único bloque."""
+    status = resource.get("status", "UNKNOWN")
+    st.markdown(
+        f"**ARN:** {resource.get('arn', 'N/A')}  \n"
+        f"**Región:** {resource.get('region', 'N/A')} &nbsp;&nbsp; {_status_badge_md(status)}"
+    )
+    if status == "FAILED":
+        st.warning("No ha sido posible obtener la información de este recurso.")
+    _render_warnings(resource, status)
+
+
+def render_collection_status(resource):
+    status = resource.get("status", "UNKNOWN")
+    st.markdown(_status_badge_md(status))
+    if status == "FAILED":
+        st.warning("No ha sido posible obtener la información de este recurso.")
+    _render_warnings(resource, status)

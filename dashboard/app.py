@@ -7,14 +7,13 @@ from pathlib import Path
 from botocore.exceptions import ClientError
 from resource_catalog import RESOURCE_CATALOG
 from resource_views import RESOURCE_VIEWS
-from generic_renderer import render_fields, render_collection_status
+from generic_renderer import render_fields, render_resource_header
 
 APP_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = APP_DIR.parent
 DISCOVERY_ROOT = PROJECT_ROOT / "discovery"
 
-# Asegura que dashboard/ y codigo/ están en sys.path independientemente
-# del directorio de trabajo desde el que se lance la aplicación.
+
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 if str(PROJECT_ROOT) not in sys.path:
@@ -47,7 +46,7 @@ else:
     col2.metric("Recursos inventariados", len(data["resources"]))
     col3.metric("Fecha de último análisis", fecha.strftime("%d/%m/%Y"))
 
-# --- Pestañas ---
+
 tab_inicio, tab_servicios, tab_diagrama = st.tabs(["Inicio", "Servicios", "Diagrama"])
 
 with tab_inicio:
@@ -150,17 +149,11 @@ with tab_servicios:
 
                         with resource_expander_col:
                             with st.expander(resource_title):
-                                # Metadatos comunes
-                                st.write(f"**ARN:** {resource.get('arn', 'N/A')}")
-                                st.write(f"**Región:** {resource.get('region', 'N/A')}")
-
-                                # Estado de recopilación y advertencias
-                                render_collection_status(resource)
+                                # Metadatos comunes y estado de recopilación (cabecera compacta)
+                                render_resource_header(resource)
 
                                 # Obtener detalles
                                 details = resource.get("details")
-
-                                st.divider()
 
                                 # Si no hay detalles, no ejecutar ningún renderizador
                                 if details is None:
