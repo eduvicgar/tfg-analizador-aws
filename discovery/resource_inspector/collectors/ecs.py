@@ -62,36 +62,37 @@ class ECSClusterCollector(BaseCollector):
                 })
         return services
 
-    def metrics_queries(self, resource: Resource) -> List[Dict]:
-        # Extrae el nombre del cluster desde el ARN (último segmento)
-        cluster_name = resource.id.split("/")[-1] if "/" in resource.id else resource.id
+
+class ECSServiceCollector:
+    """Solo métricas. El clúster ya inspecciona sus servicios."""
+
+    @staticmethod
+    def metrics_queries(resource: Resource) -> List[Dict]:
+        # El ARN largo contiene service/<cluster>/<servicio>.
+        path = (resource.arn or resource.id).rsplit(":", 1)[-1].split("/")
+        if len(path) != 3 or path[0] != "service" or not all(path[1:]):
+            return []
+        _, cluster, service = path
+        dimensions = [
+            {"Name": "ClusterName", "Value": cluster},
+            {"Name": "ServiceName", "Value": service},
+        ]
+
         return [
             {
-                "Id": "cpu_util",
-                "Label": "CPUUtilization",
+                "Id": query_id,
+                "Label": metric,
                 "MetricStat": {
                     "Metric": {
                         "Namespace": "AWS/ECS",
-                        "MetricName": "CPUUtilization",
-                        "Dimensions": [{"Name": "ClusterName", "Value": cluster_name}],
+                        "MetricName": metric,
+                        "Dimensions": dimensions,
                     },
                     "Period": 300,
                     "Stat": "Average",
                 },
-            },
-            {
-                "Id": "mem_util",
-                "Label": "MemoryUtilization",
-                "MetricStat": {
-                    "Metric": {
-                        "Namespace": "AWS/ECS",
-                        "MetricName": "MemoryUtilization",
-                        "Dimensions": [{"Name": "ClusterName", "Value": cluster_name}],
-                    },
-                    "Period": 300,
-                    "Stat": "Average",
-                },
-            },
+            }
+            for query_id, metric in (("cpu_util", "CPUUtilization"), ("mem_util", "MemoryUtilization"))
         ]
 
 
@@ -103,11 +104,14 @@ class ECSTaskCollector(BaseCollector):
         # El ARN de la tarea es también el resource_id en este proyecto
         task_arn = resource.id
 
-        # Necesitamos el cluster para describe_tasks; lo sacamos de las relaciones
-        cluster_arn = next(
-            (r.target_id for r in resource.relations if r.type == "cluster"),
-            None,
-        )
+        # Obtenemos el cluster a partir del ARN de la tarea
+        cluster_arn = None
+        arn_parts = (resource.arn or task_arn).split(":", 5)
+        if len(arn_parts) == 6 and arn_parts[2] == "ecs":
+            task_path = arn_parts[5].split("/")
+            if len(task_path) == 3 and task_path[0] == "task" and task_path[1]:
+                cluster_arn = ":".join([*arn_parts[:5], f"cluster/{task_path[1]}"])
+
         describe_kwargs = {"tasks": [task_arn]}
         if cluster_arn:
             describe_kwargs["cluster"] = cluster_arn

@@ -39,6 +39,11 @@
     "discovery_operation": "list_clusters",
     "global": false
   },
+  "Amazon ECS Services": {
+    "boto3_client": "ecs",
+    "discovery_operation": "list_services",
+    "global": false
+  },
   "Elastic Load Balancing (ELB)": {
     "boto3_client": "elbv2",
     "discovery_operation": "describe_load_balancers",

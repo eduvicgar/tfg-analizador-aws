@@ -115,7 +115,7 @@ class RDSInstanceCollector(BaseCollector):
                         "Dimensions": [{"Name": "DBInstanceIdentifier", "Value": db_id}],
                     },
                     "Period": 300,
-                    "Stat": "Average",
+                    "Stat": "Sum",
                 },
             },
             {
@@ -128,7 +128,7 @@ class RDSInstanceCollector(BaseCollector):
                         "Dimensions": [{"Name": "DBInstanceIdentifier", "Value": db_id}],
                     },
                     "Period": 300,
-                    "Stat": "Average",
+                    "Stat": "p95",
                 },
             },
             {
@@ -141,7 +141,7 @@ class RDSInstanceCollector(BaseCollector):
                         "Dimensions": [{"Name": "DBInstanceIdentifier", "Value": db_id}],
                     },
                     "Period": 300,
-                    "Stat": "Average",
+                    "Stat": "p95",
                 },
             },
         ]
@@ -203,6 +203,28 @@ class AuroraClusterCollector(BaseCollector):
             ],
             "tags": tags,
         }
+
+    def metrics_queries(self, resource: Resource) -> List[Dict]:
+        return [
+            {
+                "Id": query_id,
+                "Label": metric_name,
+                "MetricStat": {
+                    "Metric": {
+                        "Namespace": "AWS/RDS",
+                        "MetricName": metric_name,
+                        "Dimensions": [{"Name": "DBClusterIdentifier", "Value": resource.name}],
+                    },
+                    "Period": 300,
+                    "Stat": stat,
+                },
+            }
+            for query_id, metric_name, stat in (
+                ("volume_bytes_used", "VolumeBytesUsed", "Average"),
+                ("volume_read_iops", "VolumeReadIOPs", "Sum"),
+                ("volume_write_iops", "VolumeWriteIOPs", "Sum"),
+            )
+        ]
 
     @staticmethod
     def _describe_subnet_group(rds, name: str) -> Optional[Dict]:

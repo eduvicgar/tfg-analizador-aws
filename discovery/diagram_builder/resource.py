@@ -32,7 +32,7 @@ class Resource:
 
 def infer_sg_links(resources) -> List:
     """A -> B si algún SG de B admite entrada desde algún SG de A (misma región)."""
-    sg_types = {"instance", "db-instance", "aurora", "load_balancer", "cache_cluster"}
+    sg_types = {"instance", "db-instance", "aurora", "load_balancer", "cache_cluster", "task"}
 
     ingress = {}  # (región, sg): SGs con tráfico entrante permitido
     members_by_sg = defaultdict(list)  # (región, sg): recursos miembros del SG
@@ -75,6 +75,10 @@ def infer_sg_links(resources) -> List:
     return out
 
 
+def parse_resources(data) -> List:
+    return infer_sg_links([Resource.from_dict(d) for d in data])
+
+
 def load_resources(path) -> List:
     with open(path, encoding="utf-8") as f:
-        return infer_sg_links([Resource.from_dict(d) for d in json.load(f)])
+        return parse_resources(json.load(f))

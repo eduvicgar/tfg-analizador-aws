@@ -1,8 +1,8 @@
 from typing import Any
-from diagrams.aws.compute import EC2, EC2AutoScaling, ECR, ECS, ElasticBeanstalk, Fargate, Lambda
+from diagrams.aws.compute import EC2, EC2AutoScaling, ECR, ECS, ElasticBeanstalk, Fargate, Lambda, ElasticContainerServiceService
 from diagrams.aws.database import Aurora, Dynamodb, ElastiCache, RDS
 from diagrams.aws.integration import SNS, SQS, StepFunctions
-from diagrams.aws.network import APIGateway, APIGatewayEndpoint, ELB
+from diagrams.aws.network import APIGateway, ELB
 from diagrams.aws.storage import S3
 
 
@@ -34,6 +34,7 @@ type_mapping = {
     },
     "ecs": {
         "cluster": ECS,
+        "service": ElasticContainerServiceService,
         "task": Fargate,
     },
     "elbv2": {

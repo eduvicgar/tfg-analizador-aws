@@ -14,7 +14,6 @@ from . import (
     sqs,
     sns,
     stepfunctions,
-    cloudwatch,
     elasticache,
     elasticbeanstalk,
     ecr,
@@ -23,5 +22,5 @@ from . import (
 __all__ = [
     "ec2", "vpc", "autoscaling", "elb", "lambda_", "ecs", "rds",
     "dynamodb", "s3", "apigateway", "sqs", "sns", "stepfunctions",
-    "cloudwatch", "elasticache", "elasticbeanstalk", "ecr",
+    "elasticache", "elasticbeanstalk", "ecr",
 ]

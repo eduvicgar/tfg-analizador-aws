@@ -3,16 +3,12 @@ Orquestador del módulo resource_inspector.
 
 Carga los recursos descubiertos en resources_extraction,
 instancia el colector adecuado para cada tipo de recurso y recoge
-información detallada de estado, configuración y métricas.
+información detallada de estado y configuración.
 
 Estructura del JSON de salida:
 {
   "metadata": { ... },
-  "resources": [ InspectionResult.to_dict(), ... ],
-  "cloudwatch": {
-    "alarms": [ ... ],
-    "log_groups": [ ... ]
-  }
+  "resources": [ InspectionResult.to_dict(), ... ]
 }
 """
 import json
@@ -20,14 +16,12 @@ import os
 import time
 from collections import defaultdict
 from datetime import datetime, timezone
-from typing import Any, List, Dict, Optional, Callable
+from typing import Any, List, Dict, Optional
 import boto3
 from botocore.config import Config
 from ..diagram_builder.resource import Resource
 from .base import REGISTRY, BaseCollector
 from .collectors import *
-from .collectors.cloudwatch import CloudWatchCollector
-from .collectors.metrics import MetricsCollector, DEFAULT_LOOKBACK_HOURS
 from .data_models import CollectionStatus, InspectionResult
 
 
@@ -40,9 +34,7 @@ def load_discovery_results(path: str) -> List[Resource]:
 def inspect(discovery_path: str = "discovery_results.json",
             output_path: str = "resultados/inspection_results.json",
             regions: Optional[List[str]] = None,
-            session: Any = None,
-            collect_metrics: bool = True,
-            metrics_lookback_hours: int = DEFAULT_LOOKBACK_HOURS) -> List[Dict]:
+            session: Any = None) -> List[Dict]:
     """Ejecuta la inspección completa de todos los recursos descubiertos."""
     start = time.perf_counter()
     session = session or boto3.Session()
@@ -59,14 +51,9 @@ def inspect(discovery_path: str = "discovery_results.json",
         by_region_type[r.region][(r.service, r.type)].append(r)
 
     all_results = []
-    cloudwatch_data = {}
 
     for region in all_regions:
         region_resources = by_region_type.get(region, {})
-        metrics_coll = None
-        if collect_metrics:
-            metrics_coll = MetricsCollector(session, region, metrics_lookback_hours)
-
         # Inspección de cada tipo de recurso
         for (service, res_type), res_list in region_resources.items():
             collector_cls = REGISTRY.get((service, res_type))
@@ -77,14 +64,8 @@ def inspect(discovery_path: str = "discovery_results.json",
             collector = collector_cls(session, region)
 
             for resource in res_list:
-                result = _inspect_resource(resource, collector, metrics_coll)
+                result = _inspect_resource(resource, collector)
                 all_results.append(result)
-
-        # Alarmas y grupos de logs de cloudwatch (una vez por región)
-        cw_collector = CloudWatchCollector(session, region)
-
-        alarms = _safe_call(cw_collector.collect_alarms) or []
-        cloudwatch_data[region] = {"alarms": alarms}
 
     elapsed = time.perf_counter() - start
 
@@ -93,8 +74,6 @@ def inspect(discovery_path: str = "discovery_results.json",
         "metadata": {
             "collected_at": datetime.now(timezone.utc).isoformat(),
             "regions": all_regions,
-            "collect_metrics": collect_metrics,
-            "metrics_lookback_hours": metrics_lookback_hours if collect_metrics else None,
             "total_resources": len(all_results),
             "success_count": sum(1 for r in all_results if r.status == CollectionStatus.SUCCESS),
             "partial_count": sum(1 for r in all_results if r.status == CollectionStatus.PARTIAL),
@@ -102,8 +81,7 @@ def inspect(discovery_path: str = "discovery_results.json",
             "not_supported_count": sum(1 for r in all_results if r.status == CollectionStatus.NOT_SUPPORTED),
             "elapsed_seconds": round(elapsed, 2),
         },
-        "resources": results_dicts,
-        "cloudwatch": cloudwatch_data,
+        "resources": results_dicts
     }
 
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
@@ -118,21 +96,13 @@ def inspect(discovery_path: str = "discovery_results.json",
 # ----------------------- FUNCIONES AUXILIARES -----------------------
 
 def _inspect_resource(resource: Resource,
-                      collector: BaseCollector,
-                      metrics_coll: Optional[MetricsCollector]) -> InspectionResult:
+                      collector: BaseCollector) -> InspectionResult:
     """Inspecciona un único recurso y devuelve un InspectionResult."""
     collected_at = datetime.now(timezone.utc)
     try:
         details = collector.collect(resource)
         warnings = collector._flush_warnings()
         status = CollectionStatus.PARTIAL if warnings else CollectionStatus.SUCCESS
-
-        if metrics_coll is not None:
-            queries = collector.metrics_queries(resource)
-            if queries:
-                metrics = _safe_call(lambda: metrics_coll.fetch(queries))
-                if metrics:
-                    details["metrics"] = metrics
 
     except Exception as e:
         error_msg = f"{type(e).__name__}: {e}"
@@ -149,14 +119,6 @@ def _inspect_resource(resource: Resource,
         warnings=warnings,
         details=details,
     )
-
-
-def _safe_call(function: Callable) -> Any:
-    """Ejecuta function() capturando excepciones."""
-    try:
-        return function()
-    except Exception:
-        return None
 
 
 def _print_summary(metadata: Dict) -> None:

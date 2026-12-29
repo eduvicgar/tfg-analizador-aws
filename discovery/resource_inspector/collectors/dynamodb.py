@@ -1,7 +1,7 @@
 """
 Colector para tablas DynamoDB.
 """
-from typing import Dict, List, Optional
+from typing import Dict, List
 from ...diagram_builder.resource import Resource
 from ..base import BaseCollector, register
 
@@ -120,6 +120,32 @@ class DynamoDBTableCollector(BaseCollector):
                     },
                     "Period": 300,
                     "Stat": "p95",
+                },
+            },
+            {
+                "Id": "consumed_read_capacity",
+                "Label": "ConsumedReadCapacityUnits",
+                "MetricStat": {
+                    "Metric": {
+                        "Namespace": "AWS/DynamoDB",
+                        "MetricName": "ConsumedReadCapacityUnits",
+                        "Dimensions": [{"Name": "TableName", "Value": resource.name}],
+                    },
+                    "Period": 300,
+                    "Stat": "Sum",
+                },
+            },
+            {
+                "Id": "consumed_write_capacity",
+                "Label": "ConsumedWriteCapacityUnits",
+                "MetricStat": {
+                    "Metric": {
+                        "Namespace": "AWS/DynamoDB",
+                        "MetricName": "ConsumedWriteCapacityUnits",
+                        "Dimensions": [{"Name": "TableName", "Value": resource.name}],
+                    },
+                    "Period": 300,
+                    "Stat": "Sum",
                 },
             },
         ]

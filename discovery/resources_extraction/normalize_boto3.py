@@ -439,15 +439,6 @@ def _map_ecs_list_clusters(resp: Dict, ctx: Dict) -> Iterator[Dict]:
                 for ci in ecs.describe_container_instances(cluster=cluster_arn, containerInstances=ci_arns)["containerInstances"]:
                         ec2_relations = [rel("instance", ci["ec2InstanceId"])] if ci.get("ec2InstanceId") else []
                         relations += ec2_relations
-
-            task_arns = [arn
-                for page in _pages(ecs, "list_tasks", cluster=cluster_arn)
-                for arn in page.get("taskArns", [])
-            ]
-            if task_arns:
-                for task in ecs.describe_tasks(cluster=cluster_arn, tasks=task_arns)["tasks"]:
-                    if task.get("launchType") == "FARGATE" or task.get("capacityProviderName") in {"FARGATE", "FARGATE_SPOT"}:
-                        relations += [rel("task", task["taskArn"])]
             yield record(
                 "ecs", "cluster", cluster_arn,
                 name=c["clusterName"],
@@ -457,14 +448,42 @@ def _map_ecs_list_clusters(resp: Dict, ctx: Dict) -> Iterator[Dict]:
             )
 
 
+def _map_ecs_list_services(resp: Dict, ctx: Dict) -> Iterator[Dict]:
+    ecs = _client(ctx, "ecs")
+    cluster = ctx["cluster"]
+    service_arns = resp.get("serviceArns", [])
+    for offset in range(0, len(service_arns), 10):
+        response = ecs.describe_services(cluster=cluster, services=service_arns[offset:offset + 10])
+        for service in response.get("services", []):
+            arn = service["serviceArn"]
+            name = service["serviceName"]
+            relations = []
+            relations.extend(
+                rel("task", task_arn)
+                for page in _pages(ecs, "list_tasks", cluster=cluster, serviceName=name)
+                for task_arn in page.get("taskArns", [])
+            )
+            item = record("ecs", "service", arn, name=name, arn=arn,
+                          region=ctx["region"], relations=relations)
+            item["_cluster_arn"] = service.get("clusterArn") or cluster
+            item["_target_group_arns"] = [
+                lb["targetGroupArn"]
+                for lb in service.get("loadBalancers", [])
+                if lb.get("targetGroupArn")
+            ]
+            yield item
+
+
 def _map_elbv2_describe_load_balancers(resp: Dict, ctx: Dict) -> Iterator[Dict]:
     elbv2 = _client(ctx, "elbv2")
     for lb in resp["LoadBalancers"]:
         relations = [rel("vpc", lb["VpcId"])]
         relations += [rel("subnet", az["SubnetId"]) for az in lb.get("AvailabilityZones", []) if az.get("SubnetId")]
         relations += [rel("security_group", sg) for sg in lb.get("SecurityGroups", [])]
+        target_group_arns = []
         if lb.get("Type") == "application":  # solo los ALB pueden tener targets Lambda
             for tg in elbv2.describe_target_groups(LoadBalancerArn=lb["LoadBalancerArn"])["TargetGroups"]:
+                target_group_arns.append(tg["TargetGroupArn"])
                 health = elbv2.describe_target_health(TargetGroupArn=tg["TargetGroupArn"])
                 if tg.get("TargetType") == "lambda":
                     relations.extend(lambda_rels(
@@ -476,7 +495,7 @@ def _map_elbv2_describe_load_balancers(resp: Dict, ctx: Dict) -> Iterator[Dict]:
             az["ZoneName"] for az in lb.get("AvailabilityZones", [])
             if az.get("ZoneName")
         ]
-        yield record(
+        item = record(
             "elbv2", "load_balancer", lb["LoadBalancerName"],
             name=lb["LoadBalancerName"],
             arn=lb.get("LoadBalancerArn"),
@@ -484,6 +503,9 @@ def _map_elbv2_describe_load_balancers(resp: Dict, ctx: Dict) -> Iterator[Dict]:
             az=availability_zones[0] if len(availability_zones) == 1 else availability_zones,
             relations=relations
         )
+        if target_group_arns:
+            item["_target_group_arns"] = target_group_arns
+        yield item
 
 
 def _map_elasticache_describe_cache_clusters(resp: Dict, ctx: Dict) -> Iterator[Dict]:
@@ -520,6 +542,7 @@ def _map_ecs_list_tasks(resp: Dict, ctx: Dict) -> Iterator[Dict]:
     if not tasks_arns:
         return
     ecs = _client(ctx, "ecs")
+    ec2 = _client(ctx, "ec2")
     # sin cluster especificado, describe_tasks solo mira el cluster "default"
     cluster_arg = {"cluster": ctx["cluster"]} if ctx.get("cluster") else {}
     # describe_tasks acepta como máximo 100 ARN por llamada
@@ -532,6 +555,10 @@ def _map_ecs_list_tasks(resp: Dict, ctx: Dict) -> Iterator[Dict]:
                     details = {item["name"]: item["value"] for item in attachment.get("details", [])}
                     if details.get("subnetId"):
                         relations.append(rel("subnet", details["subnetId"]))
+                    if details.get("networkInterfaceId"):
+                        eni = ec2.describe_network_interfaces(NetworkInterfaceIds=[details["networkInterfaceId"]])["NetworkInterfaces"][0]
+                        for sg in eni.get("Groups", []):
+                            relations.append(rel("security_group", sg["GroupId"]))
             yield record(
                 "ecs", "task", t["taskArn"],
                 name=t["taskArn"].split("/")[-1],
@@ -631,6 +658,7 @@ def _client(ctx: Dict, service: str) -> Any:
 # (servicio, operacion): (operacion que lista el recurso previo, clave con sus ids, parametro de la operacion)
 _PREVIOUS_OPS = {
     ("ecs", "list_tasks"): ("list_clusters", "clusterArns", "cluster"),
+    ("ecs", "list_services"): ("list_clusters", "clusterArns", "cluster"),
 }
 
 

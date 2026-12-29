@@ -2,7 +2,6 @@ import hashlib
 import html
 import streamlit as st
 
-
 _COMPACT_CSS = """
 <style>
 div[data-testid="stElementContainer"]:has(> div[data-testid="stMarkdown"] style) { display: none; }
@@ -51,11 +50,7 @@ def _esc(value):
     return html.escape(str(value)).replace("$", "&#36;")
 
 
-def _label(key):
-    return str(key).replace("_", " ").strip().capitalize()
-
-
-def _val(value, depth=0):
+def _val(value, depth=0, *, field_labels=None):
     """Convierte cualquier valor en HTML compacto."""
     if isinstance(value, _H):
         return value
@@ -66,9 +61,11 @@ def _val(value, depth=0):
     if isinstance(value, dict):
         if not value:
             return _H("N/A")
+        field_labels = field_labels or {}
         sep = " · " if depth else "<br>"
         return _H(sep.join(
-            f'<span class="rv-mut">{_esc(_label(k))}:</span> {_val(v, depth + 1)}'
+            f'<span class="rv-mut">{_esc(field_labels.get(k, k))}:</span> '
+            f'{_val(v, depth + 1, field_labels=field_labels)}'
             for k, v in value.items()
         ))
     if isinstance(value, (list, tuple, set)):
@@ -77,7 +74,9 @@ def _val(value, depth=0):
             return _H("N/A")
         if all(not isinstance(i, (dict, list, tuple, set)) for i in items):
             return _chips(items)
-        return _H("".join(f'<div class="rv-li">{_val(i, depth + 1)}</div>' for i in items))
+        return _H("".join(
+            f'<div class="rv-li">{_val(i, depth + 1, field_labels=field_labels)}</div>' for i in items
+        ))
     return _H(_esc(value))
 
 
@@ -113,17 +112,18 @@ def _sec(title):
     return _H(f'<div class="rv-sec">{_esc(title)}</div>')
 
 
-def _grid(items, cols=3):
+def _grid(items, cols=3, *, field_labels=None):
     """Cuadrícula de pares etiqueta: valor. Un 3.er elemento True ocupa la fila entera."""
     cells = []
     for item in items:
         label, value = item[0], item[1]
-        wide = (len(item) > 2 and item[2]) or _is_complex(value)
-        if _is_complex(value):
-            content = f'<span class="rv-k">{_esc(label)}</span><div class="rv-sub">{_val(value)}</div>'
-        else:
-            content = f'<span class="rv-k">{_esc(label)}</span>{_val(value)}'
-        cells.append(f'<div class="rv-i{" rv-w" if wide else ""}">{content}</div>')
+        nested = _is_complex(value)
+        wide = nested or (len(item) > 2 and item[2])
+        label_html = f'<span class="rv-k">{_esc(label)}</span>'
+        value_html = _val(value, field_labels=field_labels)
+        if nested:
+            value_html = f'<div class="rv-sub">{value_html}</div>'
+        cells.append(f'<div class="rv-i{" rv-w" if wide else ""}">{label_html}{value_html}</div>')
     return _H(f'<div class="rv-grid rv-c{cols}">{"".join(cells)}</div>')
 
 
@@ -140,22 +140,6 @@ def _table(rows, empty=None):
     return _H(f'<table class="rv-tbl"><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>')
 
 
-def _fields(data, cols=3):
-    """Sustituto compacto de render_fields para dicts y listas anidadas."""
-    if isinstance(data, dict):
-        if not data:
-            return _H("")
-        return _grid([(_label(k), v, isinstance(v, (dict, list, tuple))) for k, v in data.items()], cols)
-    if isinstance(data, (list, tuple)):
-        if not data:
-            return _H("")
-        if all(isinstance(i, dict) and all(not isinstance(v, (dict, list, tuple)) for v in i.values())
-               for i in data):
-            return _table([{_label(k): v for k, v in i.items()} for i in data])
-        return _H("".join(_fields(i, cols) for i in data))
-    return _H(f"<div>{_val(data)}</div>")
-
-
 def _tags_html(details):
     tags = details.get("tags")
     if not tags:
@@ -165,7 +149,7 @@ def _tags_html(details):
             f'<span class="rv-chip"><b>{_esc(k)}</b> {_esc(v)}</span>' for k, v in tags.items()
         )
         return _H(f'{_sec("Etiquetas")}<div>{chips}</div>')
-    return _H(f'{_sec("Etiquetas")}{_fields(tags)}')
+    return _H(f'{_sec("Etiquetas")}{_val(tags)}')
 
 
 def _emit(*parts):
@@ -174,40 +158,7 @@ def _emit(*parts):
         st.markdown(f'<div class="rv">{body}</div>', unsafe_allow_html=True)
 
 
-def _render_metrics(metrics):
-    """Métricas de CloudWatch: un único desplegable con gráficos pequeños en 2 columnas."""
-    if not isinstance(metrics, dict) or not metrics:
-        return
-
-    with st.expander("Métricas (últimas 24 horas)", expanded=False):
-        columns = st.columns(2)
-        for index, (metric_name, metric) in enumerate(metrics.items()):
-            if not isinstance(metric, dict):
-                continue
-            timestamps = metric.get("timestamps") or []
-            values = metric.get("values") or []
-            with columns[index % 2]:
-                status = f" · {metric.get('status')}" if metric.get("status") else ""
-                st.caption(f"**{metric_name}**{status}")
-                if not timestamps or not values or len(timestamps) != len(values):
-                    st.caption("No hay suficientes datos para representar esta métrica.")
-                    continue
-                try:
-                    import pandas as pd
-                    chart_data = pd.DataFrame({"Fecha": timestamps, "Valor": values})
-                    chart_data["Fecha"] = pd.to_datetime(chart_data["Fecha"], errors="coerce")
-                    chart_data = chart_data.dropna(subset=["Fecha"]).set_index("Fecha")
-                    if chart_data.empty:
-                        st.caption("No hay valores válidos para representar.")
-                    else:
-                        st.line_chart(chart_data, height=140)
-                except (ImportError, ValueError, TypeError):
-                    st.dataframe({"Fecha": timestamps, "Valor": values}, use_container_width=True)
-
-
 def _finish(details):
-    """Métricas (si las hay) y etiquetas, comunes a casi todas las vistas."""
-    _render_metrics(details.get("metrics"))
     _emit(_tags_html(details))
 
 
@@ -227,7 +178,7 @@ def render_ec2_instance(details):
             ("Tipo de instancia", details.get("instance_type")),
             ("IP privada", details.get("private_ip")),
             ("VPC asociada", _code(details.get("vpc_id"))),
-            ("Subnet asociada", _code(details.get("subnet_id"))),
+            ("Subred asociada", _code(details.get("subnet_id"))),
             ("IP pública", details.get("public_ip") or "No asignada"),
         ]),
         _sec("Seguridad"),
@@ -256,11 +207,15 @@ def render_lambda_function(details):
             ("Timeout", f'{details.get("timeout_s", "N/A")} s'),
         ]),
         _sec("Red y seguridad"),
-        _fields({
-            "role": details.get("role"),
-            "vpc_config": details.get("vpc_config"),
-            "dead_letter_target": details.get("dead_letter_target"),
-        }, 1),
+        _grid([
+            ("Rol de ejecución", details.get("role")),
+            ("Configuración de VPC", details.get("vpc_config")),
+            ("Destino de mensajes fallidos", details.get("dead_letter_target")),
+        ], 1, field_labels={
+            "vpc_id": "ID de VPC",
+            "subnet_ids": "Subredes",
+            "security_group_ids": "Grupos de seguridad",
+        }),
     )
     _finish(details)
 
@@ -455,7 +410,7 @@ def render_rds_instance(details):
             ("Puerto", endpoint.get("port")),
             ("Grupo de subredes", subnet_group.get("name")),
             ("VPC asociada", _code(subnet_group.get("vpc_id"))),
-            ("Subnets asociadas", _chips(subnet_group.get("subnet_ids"), "No hay subnets registradas."), True),
+            ("Subredes asociadas", _chips(subnet_group.get("subnet_ids"), "No hay subredes registradas."), True),
             ("Grupos de seguridad",
              _chips(details.get("vpc_security_groups"), "No hay grupos de seguridad asociados."), True),
         ]),
@@ -517,30 +472,46 @@ def render_aurora_cluster(details):
 def render_dynamodb_table(details):
     gsi = details.get("global_secondary_indexes") or []
     lsi = details.get("local_secondary_indexes") or []
+
+    def indexes_table(indexes, empty=None):
+        return _table([{
+            "Nombre": index.get("name"),
+            "Esquema de claves": _val(index.get("key_schema") or {}, field_labels={
+                "HASH": "Clave de partición",
+                "RANGE": "Clave de ordenación",
+            }),
+        } for index in indexes], empty)
+
     _emit(
         _sec("Información general y claves"),
         _grid([
             ("Estado", details.get("status")),
             ("Modo de facturación", details.get("billing_mode")),
             ("Índices secundarios", len(gsi) + len(lsi)),
-            ("Partition key", details.get("partition_key")),
-            ("Sort key", details.get("sort_key") or "No configurada"),
+            ("Clave de partición", details.get("partition_key")),
+            ("Clave de ordenación", details.get("sort_key") or "No configurada"),
         ]),
         _sec("Características"),
-        _fields({
-            "provisioned_throughput": details.get("provisioned_throughput"),
-            "streams": details.get("streams"),
-            "ttl": details.get("ttl"),
-            "point_in_time_recovery": details.get("pitr"),
-            "replicas": details.get("replicas"),
-        }, 3),
+        _grid([
+            ("Capacidad aprovisionada", details.get("provisioned_throughput")),
+            ("Streams", details.get("streams")),
+            ("TTL", details.get("ttl")),
+            ("Recuperación a un momento dado (PITR)", details.get("pitr")),
+            ("Réplicas", details.get("replicas")),
+        ], field_labels={
+            "read_capacity_units": "Unidades de capacidad de lectura",
+            "write_capacity_units": "Unidades de capacidad de escritura",
+            "enabled": "Activado",
+            "view_type": "Tipo de vista",
+            "stream_arn": "ARN del stream",
+            "status": "Estado",
+            "attribute_name": "Nombre del atributo",
+            "region": "Región",
+        }),
         _sec("Índices secundarios globales"),
-        _table([{
-            "Nombre": i.get("name"),
-            "Esquema de claves": _val(i.get("key_schema") or {}),
-        } for i in gsi], "No hay índices secundarios globales."),
+        indexes_table(gsi, "No hay índices secundarios globales."),
         _sec("Índices secundarios locales") if lsi else "",
-        _fields(lsi) if lsi else "",
+        indexes_table(lsi),
     )
     _finish(details)
 
@@ -554,19 +525,34 @@ def render_elasticache_cluster(details):
             ("Versión", details.get("engine_version")),
             ("Tipo de nodo", details.get("cache_node_type")),
             ("Número de nodos", details.get("num_cache_nodes", "N/A")),
-            ("Replication Group", details.get("replication_group_id")),
+            ("Grupo de replicación", details.get("replication_group_id")),
         ]),
         _sec("Red y seguridad"),
         _grid([
             ("Cifrado en reposo", _yes_no(details.get("at_rest_encryption"), "Activado", "Desactivado")),
             ("Cifrado en tránsito", _yes_no(details.get("transit_encryption"), "Activado", "Desactivado")),
         ], 3),
-        _fields({
-            "security_groups": details.get("security_groups"),
-            "cache_subnet_group": details.get("cache_subnet_group"),
-            "replication_group": details.get("replication_group"),
-            "nodes": details.get("nodes"),
-        }, 1),
+        _grid([
+            ("Grupos de seguridad", details.get("security_groups")),
+            ("Grupo de subredes de caché", details.get("cache_subnet_group")),
+            ("Configuración de replicación", details.get("replication_group")),
+            ("Nodos", details.get("nodes")),
+        ], 1, field_labels={
+            "name": "Nombre",
+            "vpc_id": "ID de VPC",
+            "subnet_ids": "Subredes",
+            "status": "Estado",
+            "description": "Descripción",
+            "multi_az": "Multi-AZ",
+            "automatic_failover": "Conmutación por error automática",
+            "num_node_groups": "Número de grupos de nodos",
+            "cluster_mode": "Modo clúster",
+            "member_clusters": "Clústeres miembros",
+            "primary_endpoint": "Endpoint principal",
+            "address": "Dirección",
+            "port": "Puerto",
+            "cache_node_id": "ID del nodo",
+        }),
     )
     _finish(details)
 
@@ -577,6 +563,12 @@ def render_elasticache_cluster(details):
 def render_s3_bucket(details):
     encryption = details.get("encryption") or {}
     public_block = details.get("public_access_block")
+    public_access_labels = {
+        "BlockPublicAcls": "Bloquear nuevas ACL públicas",
+        "IgnorePublicAcls": "Ignorar ACL públicas",
+        "BlockPublicPolicy": "Bloquear nuevas políticas públicas",
+        "RestrictPublicBuckets": "Restringir el acceso a buckets públicos",
+    }
     _emit(
         _sec("Información general y seguridad"),
         _grid([
@@ -588,7 +580,8 @@ def render_s3_bucket(details):
             ("Replicación", _yes_no(details.get("replication_enabled"), "Activada", "Desactivada")),
             ("Logging", _yes_no(details.get("logging_enabled"), "Activado", "Desactivado")),
         ]),
-        _fields(public_block, 3) if isinstance(public_block, dict) else "",
+        _grid([(public_access_labels.get(key, key), value) for key, value in public_block.items()])
+        if isinstance(public_block, dict) and public_block else "",
         _note("No se ha podido obtener la configuración de bloqueo de acceso público.")
         if public_block is None else "",
         _tags_html(details),
@@ -596,6 +589,16 @@ def render_s3_bucket(details):
 
 
 def render_ecs_cluster(details):
+    service_labels = {
+        "awsvpcConfiguration": "Configuración de red awsvpc",
+        "assignPublicIp": "Asignación de IP pública",
+        "securityGroups": "Grupos de seguridad",
+        "subnets": "Subredes",
+        "targetGroupArn": "ARN del grupo de destino",
+        "loadBalancerName": "Nombre del balanceador de carga",
+        "containerName": "Nombre del contenedor",
+        "containerPort": "Puerto del contenedor",
+    }
     _emit(
         _sec("Información general"),
         _grid([
@@ -614,19 +617,20 @@ def render_ecs_cluster(details):
                     ("Deseadas", service.get("desired_count", "N/A")),
                     ("En ejecución", service.get("running_count", "N/A")),
                 ]),
-                _fields({
-                    "launch_type": service.get("launch_type"),
-                    "task_definition": service.get("task_definition"),
-                    "network_configuration": service.get("network_configuration"),
-                    "load_balancers": service.get("load_balancers"),
-                    "tags": service.get("tags"),
-                }, 3),
+                _grid([
+                    ("Tipo de lanzamiento", service.get("launch_type")),
+                    ("Definición de tarea", service.get("task_definition")),
+                    ("Configuración de red", service.get("network_configuration")),
+                    ("Balanceadores de carga", service.get("load_balancers")),
+                ], field_labels=service_labels),
+                _tags_html(service),
             )
     _finish(details)
 
 
 def render_ecs_task(details):
     containers = details.get("containers") or []
+    task_definition = details.get("task_definition") or {}
     _emit(
         _sec("Información general"),
         _grid([
@@ -643,7 +647,15 @@ def render_ecs_task(details):
             "Salud": c.get("health_status"),
         } for c in containers], "No hay contenedores registrados."),
         _sec("Definición de tarea"),
-        _fields(details.get("task_definition") or {}, 3),
+        _grid([
+            ("Familia", task_definition.get("family")),
+            ("Modo de red", task_definition.get("network_mode")),
+            ("Compatibilidades requeridas", task_definition.get("requires_compatibilities")),
+            ("ARN del rol de la tarea", task_definition.get("task_role_arn")),
+            ("ARN del rol de ejecución", task_definition.get("execution_role_arn")),
+            ("Definiciones de contenedor", task_definition.get("container_definitions")),
+        ], field_labels={"name": "Nombre", "image": "Imagen", "essential": "Esencial"})
+        if task_definition else "",
         _tags_html(details),
     )
 
@@ -703,8 +715,10 @@ def render_elasticbeanstalk_environment(details):
             ("URL", details.get("endpoint_url"), True),
         ]),
         _sec("Salud de las instancias"),
-        _fields(health) if health
-        else _note("No hay información de salud individual de instancias disponible."),
+        _table([{
+            "ID de instancia": instance.get("instance_id"),
+            "Estado de salud": instance.get("health_status"),
+        } for instance in health], "No hay información de salud individual de instancias disponible."),
         _tags_html(details),
     )
 
@@ -733,7 +747,10 @@ def render_load_balancer(details):
         _table([{
             "Protocolo": l.get("protocol", "N/A"),
             "Puerto": l.get("port", "N/A"),
-            "Acciones por defecto": _val(l.get("default_actions") or []),
+            "Acciones por defecto": _val(l.get("default_actions") or [], field_labels={
+                "type": "Tipo",
+                "target_group_arn": "ARN del grupo de destino",
+            }),
         } for l in listeners], "No hay listeners registrados."),
         _sec("Target Groups"),
         "" if target_groups else _note("No hay target groups registrados."),
@@ -742,7 +759,13 @@ def render_load_balancer(details):
         with st.expander(target_group.get("target_group_name") or "Target Group"):
             targets = target_group.get("targets") or []
             _emit(
-                _fields({k: v for k, v in target_group.items() if k != "targets"}, 3),
+                _grid([
+                    ("Nombre del grupo de destino", target_group.get("target_group_name")),
+                    ("ARN del grupo de destino", target_group.get("target_group_arn")),
+                    ("Protocolo", target_group.get("protocol")),
+                    ("Puerto", target_group.get("port")),
+                    ("Tipo de destino", target_group.get("target_type")),
+                ]),
                 _table([{"Target": _code(t.get("id")), "Salud": t.get("health")} for t in targets])
                 if targets else "",
             )
@@ -775,16 +798,23 @@ def render_apigateway_rest_api(details):
 
 def render_sqs_queue(details):
     dlq = details.get("dead_letter_queue")
+    encryption = details.get("encryption")
     _emit(
         _sec("Información general"),
         _grid([
             ("Tipo de cola", details.get("queue_type")),
             ("Timeout de visibilidad", f"{details.get('visibility_timeout_s', 'N/A')} s"),
         ], 3),
-        _sec("Dead-letter queue"),
-        _fields(dlq, 3) if dlq else _note("Esta cola no tiene una dead-letter queue configurada."),
+        _sec("Cola de mensajes fallidos (DLQ)"),
+        _grid([
+            ("ARN de la cola de mensajes fallidos", dlq.get("dead_letter_target_arn")),
+            ("Número máximo de recepciones", dlq.get("max_receive_count")),
+        ]) if dlq else _note("Esta cola no tiene una cola de mensajes fallidos configurada."),
         _sec("Cifrado"),
-        _fields(details.get("encryption") or {}, 3),
+        _grid([
+            ("ID de la clave KMS", encryption.get("kms_key_id")),
+            ("Cifrado SSE administrado por SQS", encryption.get("sqs_managed_sse")),
+        ]) if encryption else "",
     )
     _finish(details)
 
