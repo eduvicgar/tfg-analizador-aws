@@ -3,3 +3,5 @@ __pycache__/
 *.json
 !list.json
 *.png
+!imgs/diagrama_fase_1.png
+!imgs/diagrama_fase_2.png
