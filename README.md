@@ -64,6 +64,9 @@ Con el entorno virtual activado, se deben ejecutar los siguientes comandos desde
 
 ```bash
 python3 -m pip install --upgrade pip
+# Instalación previa de PyTorch para CPU (dependencia de Chronos-3)
+# para evitar la descarga de paquetes de NVIDIA CUDA.
+python3 -m pip install "torch>=2.7,<3" --index-url https://download.pytorch.org/whl/cpu
 python3 -m pip install -r requirements.txt
 ```
 
