@@ -1,6 +1,6 @@
 # TFG Analizador AWS
 
-Esta herramienta se ha realizado para el Trabajo de Fin de Grado «Análisis de Infraestructuras Cloud en AWS mediante Visualización y Monitorización de Datos». Tiene como objetivo realizar un análisis general de una infraestructura desplegada en AWS, permitiendo estudiar la composición y estructura de la infraestructura, así como el rendimiento de sus recursos y la seguridad de la configuración de estos, acabarcando los servicios de AWS más habituales.
+Esta herramienta se ha realizado para el Trabajo de Fin de Grado «Análisis de Infraestructuras Cloud en AWS mediante Monitorización y Visualización de Datos». Tiene como objetivo realizar un análisis general de una infraestructura desplegada en AWS, permitiendo estudiar la composición y estructura de la infraestructura, así como el rendimiento de sus recursos y la seguridad de la configuración de estos, acabarcando los servicios de AWS más habituales.
 
 ## Funcionalidades
 - Descubrimiento automático de recursos de AWS.
